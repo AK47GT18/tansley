@@ -1,46 +1,34 @@
 import { auth } from '@/lib/auth';
 import { generateLivekitToken, livekitRoomName } from '@/lib/livekit/server';
-import { db } from '@/lib/db';
-import { roomMembers, rooms } from '@/lib/db/schema';
-import { eq, and } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
+import crypto from 'crypto';
 
 export async function POST(
   req: NextRequest,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const session = await auth.api.getSession({ headers: req.headers });
-  if (!session) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-
   const { id: roomId } = await params;
+  const session = await auth.api.getSession({ headers: req.headers }).catch(() => null);
 
-  // Verify membership
-  const [member] = await db
-    .select()
-    .from(roomMembers)
-    .where(
-      and(
-        eq(roomMembers.roomId, roomId),
-        eq(roomMembers.userId, session.user.id),
-        eq(roomMembers.status, 'active'),
-      ),
-    )
-    .limit(1);
-
-  if (!member) {
-    return NextResponse.json({ error: 'Not a room member' }, { status: 403 });
+  let guestName: string | undefined;
+  try {
+    const body = await req.json();
+    if (typeof body?.guestName === 'string' && body.guestName.trim()) {
+      guestName = body.guestName.trim().slice(0, 40);
+    }
+  } catch {
+    // Optional body
   }
 
-  const isHost = member.role === 'host' || member.role === 'co_host';
+  const participantIdentity = session?.user?.id ?? `guest-${crypto.randomUUID().slice(0, 8)}`;
+  const participantName = session?.user?.name ?? session?.user?.email ?? guestName ?? 'Couch Guest';
   const lkRoom = livekitRoomName(roomId);
 
   const token = await generateLivekitToken({
     roomName: lkRoom,
-    participantIdentity: session.user.id,
-    participantName: session.user.name ?? session.user.email,
-    canPublish: isHost,
+    participantIdentity,
+    participantName,
+    canPublish: true,
     canSubscribe: true,
     canPublishData: true,
   });
@@ -49,5 +37,7 @@ export async function POST(
     token,
     url: process.env.LIVEKIT_URL,
     roomName: lkRoom,
+    identity: participantIdentity,
+    name: participantName,
   });
 }

@@ -5,33 +5,62 @@ import Link from 'next/link';
 import confetti from 'canvas-confetti';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-  FiPlay,
-  FiPause,
-  FiVolume2,
-  FiVolumeX,
-  FiMaximize,
-  FiMinimize,
-  FiMic,
-  FiMicOff,
-  FiVideo,
-  FiVideoOff,
-  FiShare,
-  FiSend,
-  FiCopy,
-  FiCheck,
-  FiUsers,
-  FiMessageSquare,
-  FiFilm,
-  FiRadio,
-  FiRotateCcw,
-  FiRotateCw,
-  FiZoomIn,
-  FiZoomOut,
-  FiSidebar,
-  FiUploadCloud,
-  FiStopCircle,
-  FiX,
-} from 'react-icons/fi';
+  IoPlay,
+  IoPause,
+  IoPlaySkipBack,
+  IoPlaySkipForward,
+  IoVolumeHigh,
+  IoVolumeMedium,
+  IoVolumeMute,
+  IoMic,
+  IoMicOff,
+  IoVideocam,
+  IoVideocamOff,
+  IoShareOutline,
+  IoSend,
+  IoCopyOutline,
+  IoCheckmark,
+  IoPeople,
+  IoChatbubbles,
+  IoFilm,
+  IoRadio,
+  IoCloudUpload,
+  IoStopCircle,
+  IoClose,
+  IoFolderOpen,
+  IoAddCircle,
+  IoList,
+  IoTrash,
+  IoSync,
+} from 'react-icons/io5';
+import {
+  RiFullscreenFill,
+  RiFullscreenExitFill,
+  RiFolderVideoFill,
+} from 'react-icons/ri';
+import {
+  MdFitScreen,
+  MdViewSidebar,
+  MdReplay10,
+  MdForward10,
+  MdSubtitles,
+  MdSubtitlesOff,
+  MdHighQuality,
+} from 'react-icons/md';
+import {
+  Room,
+  RoomEvent,
+  Track,
+  type RemoteParticipant,
+  type RemoteTrack,
+  type LocalTrack,
+} from 'livekit-client';
+import {
+  REACTION_LIST,
+  AnimatedEmojiArt,
+  convertSubtitleFileToVttUrl,
+  type ReactionMeta,
+} from './PlayerIcons';
 
 interface WatchPartyRoomProps {
   roomId: string;
@@ -41,7 +70,7 @@ interface WatchPartyRoomProps {
 
 interface FloatingReaction {
   id: number;
-  emoji: string;
+  reaction: ReactionMeta;
   left: number;
 }
 
@@ -49,6 +78,33 @@ interface B2AssetItem {
   id: string;
   title: string;
   playbackUrl: string;
+}
+
+interface EpisodeItem {
+  id: string;
+  index: number;
+  title: string;
+  fileName: string;
+  url: string;
+  sizeLabel: string;
+  duration?: number;
+  progressPct: number;
+}
+
+interface SubtitleTrack {
+  id: string;
+  label: string;
+  srcUrl: string;
+}
+
+interface LiveCrewMember {
+  identity: string;
+  name: string;
+  isLocal: boolean;
+  micOn: boolean;
+  camOn: boolean;
+  videoTrack?: RemoteTrack | LocalTrack;
+  syncPosition?: number;
 }
 
 interface YTPlayerInstance {
@@ -59,6 +115,7 @@ interface YTPlayerInstance {
   unMute: () => void;
   setVolume: (volume: number) => void;
   setPlaybackRate: (rate: number) => void;
+  setPlaybackQuality?: (quality: string) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
   getPlayerState: () => number;
@@ -90,9 +147,60 @@ declare global {
   }
 }
 
-const REACTION_EMOJIS = ['🍿', '🔥', '😂', '❤️', '😱'];
-const PLAYBACK_RATES = [0.5, 1, 1.25, 1.5, 2];
+const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const QUALITY_OPTIONS = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'hd1080', label: '1080p HD' },
+  { id: 'hd720', label: '720p' },
+  { id: 'large', label: '480p' },
+  { id: 'medium', label: '360p' },
+] as const;
 const SAMPLE_B2_VIDEO = 'https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4';
+const VIDEO_EXT_RE = /\.(mp4|webm|mkv|mov|m4v|avi|ogv)$/i;
+
+const CHAT_PALETTES = [
+  { pill: 'bg-[#e50914] text-white', border: 'border-[#e50914]', bg: 'bg-red-50', shadow: 'shadow-[2px_2px_0px_#e50914]' },
+  { pill: 'bg-amber-400 text-black', border: 'border-amber-500', bg: 'bg-amber-50', shadow: 'shadow-[2px_2px_0px_#f59e0b]' },
+  { pill: 'bg-emerald-600 text-white', border: 'border-emerald-600', bg: 'bg-emerald-50', shadow: 'shadow-[2px_2px_0px_#059669]' },
+  { pill: 'bg-sky-600 text-white', border: 'border-sky-600', bg: 'bg-sky-50', shadow: 'shadow-[2px_2px_0px_#0284c7]' },
+  { pill: 'bg-violet-600 text-white', border: 'border-violet-600', bg: 'bg-violet-50', shadow: 'shadow-[2px_2px_0px_#7c3aed]' },
+  { pill: 'bg-pink-600 text-white', border: 'border-pink-600', bg: 'bg-pink-50', shadow: 'shadow-[2px_2px_0px_#db2777]' },
+];
+
+function getChatPalette(sender: string, isHost?: boolean) {
+  if (isHost) return CHAT_PALETTES[0];
+  let hash = 0;
+  for (let i = 0; i < sender.length; i++) {
+    hash = (hash * 31 + sender.charCodeAt(i)) >>> 0;
+  }
+  return CHAT_PALETTES[1 + (hash % (CHAT_PALETTES.length - 1))];
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(bytes / (1024 * 1024)))} MB`;
+}
+
+function cleanEpisodeTitle(fileName: string): string {
+  return fileName
+    .replace(/\.[^/.]+$/, '')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function CrewVideoTile({ track }: { track: RemoteTrack | LocalTrack }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    track.attach(el);
+    return () => {
+      track.detach(el);
+    };
+  }, [track]);
+  return <video ref={ref} autoPlay playsInline muted className="w-full h-28 object-cover rounded-lg bg-black border border-black" />;
+}
 
 export default function WatchPartyRoom({
   roomId,
@@ -106,7 +214,10 @@ export default function WatchPartyRoom({
   const [duration, setDuration] = useState(120);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [isMuted, setIsMuted] = useState(false);
+  const [volume, setVolume] = useState(100);
   const [zoomed, setZoomed] = useState(false);
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [hoverPercent, setHoverPercent] = useState(0);
 
   // YouTube (Mode A)
   const [youtubeUrl, setYoutubeUrl] = useState('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
@@ -114,14 +225,19 @@ export default function WatchPartyRoom({
   const ytContainerRef = useRef<HTMLDivElement>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
 
-  // Hosted B2 (Mode B)
+  // Hosted B2 / Episode Folder (Mode B)
   const videoRef = useRef<HTMLVideoElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const multiFileInputRef = useRef<HTMLInputElement>(null);
   const [b2VideoUrl, setB2VideoUrl] = useState(SAMPLE_B2_VIDEO);
   const [b2VideoTitle, setB2VideoTitle] = useState('Big Buck Bunny (Sample)');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [savedAssets, setSavedAssets] = useState<B2AssetItem[]>([]);
+  const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
+  const [seriesTitle, setSeriesTitle] = useState('Watch Queue');
+  const [currentEpisodeId, setCurrentEpisodeId] = useState<string | null>(null);
 
   // Live Screen (Mode C)
   const screenVideoRef = useRef<HTMLVideoElement>(null);
@@ -129,14 +245,37 @@ export default function WatchPartyRoom({
   const [screenSharing, setScreenSharing] = useState(false);
   const [screenError, setScreenError] = useState<string | null>(null);
 
-  // Layout / Panels / Fullscreen
+  // Layout / Panels / Auto-Hide Controls / Fullscreen
   const stageWrapperRef = useRef<HTMLDivElement>(null);
+  const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [activeMenu, setActiveMenu] = useState<'speed' | 'quality' | 'subtitles' | null>(null);
+  const [quality, setQuality] = useState<string>('auto');
+
+  // Subtitles
+  const subtitleInputRef = useRef<HTMLInputElement>(null);
+  const [subtitleTracks, setSubtitleTracks] = useState<SubtitleTrack[]>([]);
+  const [activeSubtitleId, setActiveSubtitleId] = useState<string | null>(null);
+  const [subtitlesVisible, setSubtitlesVisible] = useState(true);
+
+  // LiveKit Voice, Video & Real-time Sync
+  const lkRoomRef = useRef<Room | null>(null);
+  const remoteAudioContainerRef = useRef<HTMLDivElement>(null);
+  const reactionSeqRef = useRef(0);
+  const clientIdRef = useRef(`client-${Math.random().toString(36).slice(2, 9)}`);
+  const [lkConnected, setLkConnected] = useState(false);
+  const [lkStatus, setLkStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
+  const [isOnline, setIsOnline] = useState(true);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [crewMembers, setCrewMembers] = useState<LiveCrewMember[]>([
+    { identity: 'local', name: 'You (Host)', isLocal: true, micOn: false, camOn: false },
+  ]);
 
   // Voice / Cam / Tabs / Chat / Reactions
   const [driftMs, setDriftMs] = useState(12);
-  const [activeTab, setActiveTab] = useState<'chat' | 'participants' | 'media'>('chat');
+  const [activeTab, setActiveTab] = useState<'chat' | 'episodes' | 'participants' | 'media'>('chat');
   const [micEnabled, setMicEnabled] = useState(false);
   const [camEnabled, setCamEnabled] = useState(false);
   const [reactions, setReactions] = useState<FloatingReaction[]>([]);
@@ -229,7 +368,351 @@ export default function WatchPartyRoom({
     };
   }, [playbackMode, youtubeVideoId]);
 
-  // Sync timer for Mode A & Drift simulation
+  // Auto-hide bottom player controls when playing & idle
+  const revealControls = useCallback(() => {
+    setControlsVisible(true);
+    if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+    if (isPlaying && activeMenu === null) {
+      inactivityTimerRef.current = setTimeout(() => {
+        setControlsVisible(false);
+      }, 2800);
+    }
+  }, [isPlaying, activeMenu]);
+
+  useEffect(() => {
+    if (!isPlaying || activeMenu !== null) {
+      setControlsVisible(true);
+      if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+      return;
+    }
+    inactivityTimerRef.current = setTimeout(() => {
+      setControlsVisible(false);
+    }, 2800);
+    return () => {
+      if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+    };
+  }, [isPlaying, activeMenu]);
+
+  // Keep HTML5 <video> textTracks synced with subtitle selection & visibility
+  useEffect(() => {
+    const vid = videoRef.current;
+    if (!vid || !vid.textTracks) return;
+    for (let i = 0; i < vid.textTracks.length; i++) {
+      const track = vid.textTracks[i];
+      const activeTrack = subtitleTracks.find((t) => t.id === activeSubtitleId);
+      if (subtitlesVisible && activeTrack && track.label === activeTrack.label) {
+        track.mode = 'showing';
+      } else {
+        track.mode = 'hidden';
+      }
+    }
+  }, [subtitleTracks, activeSubtitleId, subtitlesVisible, b2VideoUrl]);
+
+  const handleSubtitleUpload = useCallback(async (file: File) => {
+    const rawText = await file.text();
+    const vttUrl = convertSubtitleFileToVttUrl(file.name, rawText);
+    const id = `sub-${++reactionSeqRef.current}`;
+    const label = file.name.replace(/\.[^/.]+$/, '');
+    setSubtitleTracks((prev) => [...prev, { id, label, srcUrl: vttUrl }]);
+    setActiveSubtitleId(id);
+    setSubtitlesVisible(true);
+  }, []);
+
+  const removeSubtitleTrack = useCallback((id: string) => {
+    setSubtitleTracks((prev) => {
+      const target = prev.find((t) => t.id === id);
+      if (target) URL.revokeObjectURL(target.srcUrl);
+      const next = prev.filter((t) => t.id !== id);
+      if (activeSubtitleId === id) {
+        setActiveSubtitleId(next[0]?.id ?? null);
+      }
+      return next;
+    });
+  }, [activeSubtitleId]);
+
+  // Broadcast playback state over LiveKit DataChannel + Neon/Server Sync API
+  const broadcastSync = useCallback(
+    (overrides?: { isPlaying?: boolean; position?: number; rate?: number; mode?: 'modeA' | 'modeB' | 'modeC'; ytId?: string }) => {
+      const payload = {
+        type: 'SYNC_STATE',
+        senderId: clientIdRef.current,
+        mode: overrides?.mode ?? playbackMode,
+        youtubeVideoId: overrides?.ytId ?? youtubeVideoId,
+        b2VideoTitle,
+        isPlaying: overrides?.isPlaying ?? isPlaying,
+        position: overrides?.position ?? currentTime,
+        rate: overrides?.rate ?? playbackRate,
+        sentAt: Date.now(),
+      };
+
+      // 1. Instant LiveKit DataChannel broadcast
+      if (lkRoomRef.current && lkRoomRef.current.state === 'connected') {
+        try {
+          const encoded = new TextEncoder().encode(JSON.stringify(payload));
+          lkRoomRef.current.localParticipant.publishData(encoded, { reliable: true }).catch(() => {});
+        } catch {}
+      }
+
+      // 2. Persist to server so offline/reconnecting users catch up to exact time
+      fetch(`/api/rooms/${encodeURIComponent(roomId)}/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: payload.mode,
+          youtubeVideoId: payload.youtubeVideoId,
+          b2VideoTitle: payload.b2VideoTitle,
+          isPlaying: payload.isPlaying,
+          position: payload.position,
+          rate: payload.rate,
+          senderId: payload.senderId,
+        }),
+      }).catch(() => {});
+    },
+    [playbackMode, youtubeVideoId, b2VideoTitle, isPlaying, currentTime, playbackRate, roomId],
+  );
+
+  // Apply remote/server sync state if local player drifted > 1.5s or play/pause/source differs
+  const applyRemoteSync = useCallback(
+    (sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string }, serverNow?: number) => {
+      if (sync.senderId && sync.senderId === clientIdRef.current) return;
+
+      const nowRef = serverNow ?? Date.now();
+      const elapsedSec = sync.isPlaying ? Math.max(0, (nowRef - sync.updatedAt) / 1000) * sync.rate : 0;
+      const targetPos = sync.position + elapsedSec;
+
+      if (sync.mode !== playbackMode) setPlaybackMode(sync.mode);
+      if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
+        setYoutubeVideoId(sync.youtubeVideoId);
+        ytPlayerRef.current?.loadVideoById(sync.youtubeVideoId);
+      }
+
+      const drift = Math.abs(currentTime - targetPos);
+      if (drift > 1.5) {
+        setCurrentTime(targetPos);
+        if (sync.mode === 'modeA' && ytPlayerRef.current) {
+          ytPlayerRef.current.seekTo(targetPos, true);
+        }
+        if (sync.mode === 'modeB' && videoRef.current) {
+          videoRef.current.currentTime = targetPos;
+        }
+        setSyncNotice(`Synced to ${formatTime(targetPos)}`);
+        setTimeout(() => setSyncNotice(null), 2500);
+      }
+
+      if (sync.rate !== playbackRate) {
+        setPlaybackRate(sync.rate);
+        if (sync.mode === 'modeA' && ytPlayerRef.current) {
+          try { ytPlayerRef.current.setPlaybackRate(sync.rate); } catch {}
+        }
+        if (sync.mode === 'modeB' && videoRef.current) {
+          videoRef.current.playbackRate = sync.rate;
+        }
+      }
+
+      if (sync.isPlaying !== isPlaying) {
+        setIsPlaying(sync.isPlaying);
+        if (sync.mode === 'modeA' && ytPlayerRef.current) {
+          if (sync.isPlaying) ytPlayerRef.current.playVideo();
+          else ytPlayerRef.current.pauseVideo();
+        }
+        if (sync.mode === 'modeB' && videoRef.current) {
+          if (sync.isPlaying) videoRef.current.play().catch(() => {});
+          else videoRef.current.pause();
+        }
+      }
+    },
+    [playbackMode, youtubeVideoId, currentTime, playbackRate, isPlaying],
+  );
+
+  // Pull latest room sync state from server (used on mount, online reconnect, and 5s heartbeat)
+  const pullAndCatchUpSync = useCallback(async () => {
+    try {
+      const t0 = performance.now();
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/sync`);
+      const rtt = Math.round(performance.now() - t0);
+      setDriftMs(Math.max(4, Math.min(rtt, 99)));
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.sync) {
+        applyRemoteSync(data.sync, data.serverNow);
+      }
+    } catch {}
+  }, [roomId, applyRemoteSync]);
+
+  // Online / Offline detection + automatic catch-up on reconnect + periodic sync check
+  useEffect(() => {
+    setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const onOnline = () => {
+      setIsOnline(true);
+      setSyncNotice('Back online — catching up...');
+      pullAndCatchUpSync();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+      setLkStatus('offline');
+    };
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+
+    // Initial catch-up & 5s room sync heartbeat
+    pullAndCatchUpSync();
+    const hb = setInterval(() => {
+      if (navigator.onLine) {
+        if (userRole === 'host' && isPlaying) {
+          broadcastSync();
+        } else {
+          pullAndCatchUpSync();
+        }
+      }
+    }, 5000);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      clearInterval(hb);
+    };
+  }, [pullAndCatchUpSync, broadcastSync, userRole, isPlaying]);
+
+  // Connect to LiveKit Cloud for real Voice, Video & DataChannel Sync
+  useEffect(() => {
+    let mounted = true;
+    const room = new Room({ adaptiveStream: true, dynacast: true });
+    lkRoomRef.current = room;
+
+    const refreshCrew = () => {
+      if (!mounted) return;
+      const localP = room.localParticipant;
+      const list: LiveCrewMember[] = [
+        {
+          identity: localP.identity || 'local',
+          name: `${localP.name || 'You'} (You)`,
+          isLocal: true,
+          micOn: localP.isMicrophoneEnabled,
+          camOn: localP.isCameraEnabled,
+          videoTrack: Array.from(localP.videoTrackPublications.values())[0]?.track,
+        },
+      ];
+      room.remoteParticipants.forEach((p: RemoteParticipant) => {
+        const camPub = Array.from(p.videoTrackPublications.values()).find((pub) => pub.source === Track.Source.Camera);
+        list.push({
+          identity: p.identity,
+          name: p.name || p.identity,
+          isLocal: false,
+          micOn: p.isMicrophoneEnabled,
+          camOn: p.isCameraEnabled,
+          videoTrack: camPub?.track,
+        });
+      });
+      setCrewMembers(list);
+    };
+
+    room
+      .on(RoomEvent.Connected, () => {
+        if (!mounted) return;
+        setLkConnected(true);
+        setLkStatus('connected');
+        refreshCrew();
+      })
+      .on(RoomEvent.Reconnected, () => {
+        if (!mounted) return;
+        setLkConnected(true);
+        setLkStatus('connected');
+        pullAndCatchUpSync();
+        refreshCrew();
+      })
+      .on(RoomEvent.Disconnected, () => {
+        if (!mounted) return;
+        setLkConnected(false);
+        setLkStatus('offline');
+      })
+      .on(RoomEvent.ParticipantConnected, refreshCrew)
+      .on(RoomEvent.ParticipantDisconnected, refreshCrew)
+      .on(RoomEvent.TrackMuted, refreshCrew)
+      .on(RoomEvent.TrackUnmuted, refreshCrew)
+      .on(RoomEvent.LocalTrackPublished, refreshCrew)
+      .on(RoomEvent.LocalTrackUnpublished, refreshCrew)
+      .on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind === Track.Kind.Audio && remoteAudioContainerRef.current) {
+          const el = track.attach();
+          el.autoplay = true;
+          remoteAudioContainerRef.current.appendChild(el);
+        }
+        refreshCrew();
+      })
+      .on(RoomEvent.TrackUnsubscribed, (track) => {
+        track.detach().forEach((el) => el.remove());
+        refreshCrew();
+      })
+      .on(RoomEvent.DataReceived, (payload) => {
+        try {
+          const msg = JSON.parse(new TextDecoder().decode(payload));
+          if (msg?.type === 'SYNC_STATE') {
+            applyRemoteSync(
+              {
+                mode: msg.mode,
+                youtubeVideoId: msg.youtubeVideoId,
+                isPlaying: msg.isPlaying,
+                position: msg.position,
+                rate: msg.rate,
+                updatedAt: msg.sentAt ?? Date.now(),
+                senderId: msg.senderId,
+              },
+              Date.now(),
+            );
+          }
+        } catch {}
+      });
+
+    fetch(`/api/rooms/${encodeURIComponent(roomId)}/livekit-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then(async (data) => {
+        if (!mounted || !data?.token || !data?.url) {
+          setLkStatus('offline');
+          return;
+        }
+        await room.connect(data.url, data.token);
+      })
+      .catch(() => {
+        if (mounted) setLkStatus('offline');
+      });
+
+    return () => {
+      mounted = false;
+      room.disconnect();
+      lkRoomRef.current = null;
+    };
+  }, [roomId]);
+
+  // Real Mic & Camera toggles wired to LiveKit
+  const toggleMic = useCallback(async () => {
+    const next = !micEnabled;
+    setMicEnabled(next);
+    if (lkRoomRef.current?.state === 'connected') {
+      try {
+        await lkRoomRef.current.localParticipant.setMicrophoneEnabled(next);
+      } catch {
+        setMicEnabled(!next);
+      }
+    }
+  }, [micEnabled]);
+
+  const toggleCam = useCallback(async () => {
+    const next = !camEnabled;
+    setCamEnabled(next);
+    if (lkRoomRef.current?.state === 'connected') {
+      try {
+        await lkRoomRef.current.localParticipant.setCameraEnabled(next);
+      } catch {
+        setCamEnabled(!next);
+      }
+    }
+  }, [camEnabled]);
+
+  // Sync timer for Mode A
   useEffect(() => {
     const interval = setInterval(() => {
       if (playbackMode === 'modeA' && ytPlayerRef.current && isPlaying) {
@@ -240,22 +723,21 @@ export default function WatchPartyRoom({
           if (d > 0) setDuration(d);
         } catch {}
       }
-      if (isPlaying) {
-        setDriftMs(Math.floor(Math.random() * 18) + 6);
-      }
     }, 300);
     return () => clearInterval(interval);
   }, [playbackMode, isPlaying]);
 
-  // Unified Playback Actions (YouTube + B2 Video)
+  // Unified Playback Actions (YouTube + B2 Video) + Sync Broadcast
   const togglePlay = useCallback(() => {
     if (playbackMode === 'modeA' && ytPlayerRef.current) {
       if (isPlaying) {
         ytPlayerRef.current.pauseVideo();
         setIsPlaying(false);
+        broadcastSync({ isPlaying: false });
       } else {
         ytPlayerRef.current.playVideo();
         setIsPlaying(true);
+        broadcastSync({ isPlaying: true });
       }
       return;
     }
@@ -264,12 +746,14 @@ export default function WatchPartyRoom({
       if (videoRef.current.paused) {
         videoRef.current.play().catch(() => {});
         setIsPlaying(true);
+        broadcastSync({ isPlaying: true });
       } else {
         videoRef.current.pause();
         setIsPlaying(false);
+        broadcastSync({ isPlaying: false });
       }
     }
-  }, [playbackMode, isPlaying]);
+  }, [playbackMode, isPlaying, broadcastSync]);
 
   const seekTo = useCallback((targetSecs: number) => {
     const clamped = Math.max(0, Math.min(duration || 120, targetSecs));
@@ -280,7 +764,8 @@ export default function WatchPartyRoom({
     if (playbackMode === 'modeB' && videoRef.current) {
       videoRef.current.currentTime = clamped;
     }
-  }, [playbackMode, duration]);
+    broadcastSync({ position: clamped });
+  }, [playbackMode, duration, broadcastSync]);
 
   const toggleMute = useCallback(() => {
     const nextMuted = !isMuted;
@@ -294,17 +779,120 @@ export default function WatchPartyRoom({
     }
   }, [isMuted, playbackMode]);
 
-  const cyclePlaybackRate = useCallback(() => {
-    const idx = PLAYBACK_RATES.indexOf(playbackRate);
-    const nextRate = PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length];
+  const handleVolumeChange = useCallback((nextVol: number) => {
+    const clamped = Math.max(0, Math.min(100, nextVol));
+    setVolume(clamped);
+    const shouldMute = clamped === 0;
+    setIsMuted(shouldMute);
+    if (playbackMode === 'modeA' && ytPlayerRef.current) {
+      try {
+        ytPlayerRef.current.setVolume(clamped);
+        if (shouldMute) ytPlayerRef.current.mute();
+        else ytPlayerRef.current.unMute();
+      } catch {}
+    }
+    if (playbackMode === 'modeB' && videoRef.current) {
+      videoRef.current.volume = clamped / 100;
+      videoRef.current.muted = shouldMute;
+    }
+  }, [playbackMode]);
+
+  const selectPlaybackRate = useCallback((nextRate: number) => {
     setPlaybackRate(nextRate);
+    setActiveMenu(null);
     if (playbackMode === 'modeA' && ytPlayerRef.current) {
       try { ytPlayerRef.current.setPlaybackRate(nextRate); } catch {}
     }
     if (playbackMode === 'modeB' && videoRef.current) {
       videoRef.current.playbackRate = nextRate;
     }
-  }, [playbackRate, playbackMode]);
+    broadcastSync({ rate: nextRate });
+  }, [playbackMode, broadcastSync]);
+
+  const selectQuality = useCallback((nextQuality: string) => {
+    setQuality(nextQuality);
+    setActiveMenu(null);
+    if (playbackMode === 'modeA' && ytPlayerRef.current?.setPlaybackQuality) {
+      try { ytPlayerRef.current.setPlaybackQuality(nextQuality); } catch {}
+    }
+    if (playbackMode === 'modeC' && screenStreamRef.current) {
+      const track = screenStreamRef.current.getVideoTracks()[0];
+      const heightMap: Record<string, number> = { hd1080: 1080, hd720: 720, large: 480, medium: 360 };
+      if (track && heightMap[nextQuality]) {
+        track.applyConstraints({ height: { ideal: heightMap[nextQuality] } }).catch(() => {});
+      }
+    }
+  }, [playbackMode]);
+
+  const playEpisode = useCallback((ep: EpisodeItem) => {
+    setCurrentEpisodeId(ep.id);
+    setB2VideoUrl(ep.url);
+    setB2VideoTitle(`${String(ep.index).padStart(2, '0')} · ${ep.title}`);
+    setPlaybackMode('modeB');
+    setCurrentTime(0);
+    setTimeout(() => {
+      if (videoRef.current) {
+        videoRef.current.playbackRate = playbackRate;
+        videoRef.current.volume = volume / 100;
+        videoRef.current.muted = isMuted;
+        videoRef.current.play().catch(() => {});
+        setIsPlaying(true);
+      }
+    }, 60);
+  }, [playbackRate, volume, isMuted]);
+
+  const currentEpisodeIndex = episodes.findIndex((e) => e.id === currentEpisodeId);
+
+  const playPrevEpisode = useCallback(() => {
+    if (episodes.length === 0) return;
+    if (currentEpisodeIndex > 0) {
+      playEpisode(episodes[currentEpisodeIndex - 1]);
+    } else {
+      seekTo(0);
+    }
+  }, [episodes, currentEpisodeIndex, playEpisode, seekTo]);
+
+  const playNextEpisode = useCallback(() => {
+    if (episodes.length === 0) return;
+    if (currentEpisodeIndex >= 0 && currentEpisodeIndex < episodes.length - 1) {
+      playEpisode(episodes[currentEpisodeIndex + 1]);
+    }
+  }, [episodes, currentEpisodeIndex, playEpisode]);
+
+  const loadEpisodeFiles = useCallback((fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const videoFiles = Array.from(fileList).filter(
+      (f) => f.type.startsWith('video/') || VIDEO_EXT_RE.test(f.name),
+    );
+    if (videoFiles.length === 0) return;
+
+    videoFiles.sort((a, b) => {
+      const aPath = (a as File & { webkitRelativePath?: string }).webkitRelativePath || a.name;
+      const bPath = (b as File & { webkitRelativePath?: string }).webkitRelativePath || b.name;
+      return aPath.localeCompare(bPath, undefined, { numeric: true, sensitivity: 'base' });
+    });
+
+    const firstRel = (videoFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath;
+    if (firstRel && firstRel.includes('/')) {
+      setSeriesTitle(firstRel.split('/')[0]);
+    } else {
+      setSeriesTitle(`Episode Queue (${videoFiles.length})`);
+    }
+
+    const mapped: EpisodeItem[] = videoFiles.map((file, idx) => ({
+      id: `${Date.now()}-${idx}-${file.name}`,
+      index: idx + 1,
+      title: cleanEpisodeTitle(file.name),
+      fileName: file.name,
+      url: URL.createObjectURL(file),
+      sizeLabel: formatFileSize(file.size),
+      progressPct: 0,
+    }));
+
+    setEpisodes(mapped);
+    setActiveTab('episodes');
+    playEpisode(mapped[0]);
+  }, [playEpisode]);
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -332,6 +920,7 @@ export default function WatchPartyRoom({
 
       if (e.key === 'Escape') {
         setTheaterMode(false);
+        setActiveMenu(null);
       } else if (e.key === ' ') {
         e.preventDefault();
         togglePlay();
@@ -358,18 +947,19 @@ export default function WatchPartyRoom({
     };
   }, [togglePlay, seekTo, currentTime, toggleMute, toggleFullscreen]);
 
-  // Real Animated Emoji Burst via canvas-confetti + Framer Motion bubbles
-  const triggerReaction = (emoji: string, event?: React.MouseEvent<HTMLButtonElement>) => {
-    const id = Date.now() + Math.random();
-    const left = 15 + Math.floor(Math.random() * 70);
-    setReactions((prev) => [...prev, { id, emoji, left }]);
+  // Real Animated Emoji Burst via canvas-confetti + Framer Motion Twemoji bubbles
+  const triggerReaction = useCallback((reaction: ReactionMeta, event?: React.MouseEvent<HTMLButtonElement>) => {
+    reactionSeqRef.current += 1;
+    const id = reactionSeqRef.current;
+    const left = 15 + ((id * 19) % 70);
+    setReactions((prev) => [...prev, { id, reaction, left }]);
     setTimeout(() => {
       setReactions((prev) => prev.filter((r) => r.id !== id));
     }, 1500);
 
     try {
       const scalar = 2.4;
-      const emojiShape = confetti.shapeFromText({ text: emoji, scalar });
+      const emojiShape = confetti.shapeFromText({ text: reaction.emoji, scalar });
       let originX = 0.5;
       let originY = 0.85;
       if (event) {
@@ -387,7 +977,7 @@ export default function WatchPartyRoom({
         disableForReducedMotion: true,
       });
     } catch {}
-  };
+  }, []);
 
   // Mode C: Real Browser Screen Capture
   const stopScreenShare = useCallback(() => {
@@ -587,10 +1177,39 @@ export default function WatchPartyRoom({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
-              <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-[#161616] border border-white/20 text-white text-xs font-bold">
-                <span className="h-2 w-2 rounded-full bg-[#e50914] animate-pulse" />
-                <span>Sync: {driftMs}ms</span>
-              </div>
+              {/* Hidden Remote Audio Container for LiveKit Voice */}
+              <div ref={remoteAudioContainerRef} className="hidden" />
+
+              {syncNotice && (
+                <span className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#e50914] text-white text-[11px] font-extrabold animate-pulse">
+                  {syncNotice}
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={pullAndCatchUpSync}
+                className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-[#161616] hover:bg-white hover:text-black border border-white/20 text-white text-xs font-bold transition-colors cursor-pointer"
+                title="Click to force sync with room"
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    !isOnline
+                      ? 'bg-zinc-500'
+                      : lkConnected
+                        ? 'bg-[#e50914] animate-pulse'
+                        : 'bg-white animate-pulse'
+                  }`}
+                />
+                <span>
+                  {!isOnline
+                    ? 'Offline'
+                    : lkStatus === 'connected'
+                      ? `Sync: ${driftMs}ms`
+                      : `Sync: ${driftMs}ms`}
+                </span>
+                <IoSync size={12} />
+              </button>
 
               <button
                 type="button"
@@ -598,7 +1217,7 @@ export default function WatchPartyRoom({
                 className="px-3 py-1.5 rounded-xl border border-white/25 bg-[#161616] hover:bg-white hover:text-black text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer"
                 title="Hide panels (press Esc to restore)"
               >
-                <FiSidebar size={13} />
+                <MdViewSidebar size={15} />
                 <span className="hidden sm:inline">Theater</span>
               </button>
 
@@ -607,7 +1226,7 @@ export default function WatchPartyRoom({
                 onClick={handleCopyLink}
                 className="px-3 py-1.5 rounded-xl border-2 border-white bg-[#0a0a0a] hover:bg-white hover:text-black text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer"
               >
-                {copiedLink ? <FiCheck className="text-[#e50914]" /> : <FiCopy />}
+                {copiedLink ? <IoCheckmark className="text-[#e50914]" size={15} /> : <IoCopyOutline size={14} />}
                 <span className="hidden sm:inline">{copiedLink ? 'Copied!' : 'Invite'}</span>
               </button>
 
@@ -626,7 +1245,16 @@ export default function WatchPartyRoom({
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
 
         {/* ── LEFT: VIDEO STAGE ── */}
-        <section className="h-[44vh] sm:h-[50vh] lg:h-full lg:flex-1 bg-cinema-stage flex flex-col overflow-hidden shrink-0">
+        <section
+          onMouseMove={revealControls}
+          onTouchStart={revealControls}
+          onMouseLeave={() => {
+            if (isPlaying && activeMenu === null) setControlsVisible(false);
+          }}
+          className={`h-[44vh] sm:h-[50vh] lg:h-full lg:flex-1 bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
+            isPlaying && !controlsVisible ? 'cursor-none' : ''
+          }`}
+        >
 
           {/* Mode Switcher Bar */}
           <div className="px-3 sm:px-5 py-2 bg-[#0a0a0a] border-b border-white/15 flex items-center justify-between gap-2 shrink-0">
@@ -638,7 +1266,7 @@ export default function WatchPartyRoom({
                   playbackMode === 'modeA' ? 'bg-[#e50914] text-white' : 'bg-white text-black hover:bg-zinc-200'
                 }`}
               >
-                <FiPlay size={12} />
+                <IoPlay size={13} />
                 <span>YouTube</span>
               </button>
               <button
@@ -648,7 +1276,7 @@ export default function WatchPartyRoom({
                   playbackMode === 'modeB' ? 'bg-[#e50914] text-white' : 'bg-white text-black hover:bg-zinc-200'
                 }`}
               >
-                <FiFilm size={12} />
+                <IoFilm size={13} />
                 <span>Hosted B2</span>
               </button>
               <button
@@ -661,7 +1289,7 @@ export default function WatchPartyRoom({
                   playbackMode === 'modeC' ? 'bg-[#e50914] text-white' : 'bg-white text-black hover:bg-zinc-200'
                 }`}
               >
-                <FiRadio size={12} />
+                <IoRadio size={13} />
                 <span>Live Screen</span>
               </button>
             </div>
@@ -672,7 +1300,7 @@ export default function WatchPartyRoom({
                 onClick={() => setTheaterMode(false)}
                 className="px-3 py-1 rounded-lg bg-white text-black text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
               >
-                <FiX size={12} />
+                <IoClose size={14} />
                 <span>Show Panels (Esc)</span>
               </button>
             ) : (
@@ -699,12 +1327,59 @@ export default function WatchPartyRoom({
                   muted={isMuted}
                   onPlay={() => setIsPlaying(true)}
                   onPause={() => setIsPlaying(false)}
-                  onTimeUpdate={() => videoRef.current && setCurrentTime(videoRef.current.currentTime)}
-                  onLoadedMetadata={() => videoRef.current && setDuration(videoRef.current.duration)}
+                  onTimeUpdate={() => {
+                    if (!videoRef.current) return;
+                    const t = videoRef.current.currentTime;
+                    const d = videoRef.current.duration;
+                    setCurrentTime(t);
+                    if (currentEpisodeId && d > 0) {
+                      const pct = Math.min(100, Math.round((t / d) * 100));
+                      setEpisodes((prev) =>
+                        prev.map((ep) => (ep.id === currentEpisodeId ? { ...ep, progressPct: pct, duration: d } : ep)),
+                      );
+                    }
+                  }}
+                  onLoadedMetadata={() => {
+                    if (!videoRef.current) return;
+                    const d = videoRef.current.duration;
+                    setDuration(d);
+                    if (currentEpisodeId && d > 0) {
+                      setEpisodes((prev) =>
+                        prev.map((ep) => (ep.id === currentEpisodeId ? { ...ep, duration: d } : ep)),
+                      );
+                    }
+                  }}
+                  onEnded={() => {
+                    setIsPlaying(false);
+                    if (currentEpisodeId && currentEpisodeIndex >= 0 && currentEpisodeIndex < episodes.length - 1) {
+                      playNextEpisode();
+                    }
+                  }}
+                >
+                  {subtitleTracks.map((track) => (
+                    <track
+                      key={track.id}
+                      kind="subtitles"
+                      src={track.srcUrl}
+                      label={track.label}
+                      default={subtitlesVisible && track.id === activeSubtitleId}
+                    />
+                  ))}
+                </video>
+                <input
+                  ref={subtitleInputRef}
+                  type="file"
+                  accept=".vtt,.srt,text/vtt,application/x-subrip"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) handleSubtitleUpload(file);
+                    e.target.value = '';
+                  }}
                 />
                 <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-[#e50914] text-white text-xs font-bold flex items-center gap-1.5">
-                  <FiFilm size={12} />
-                  <span className="truncate max-w-[200px]">{b2VideoTitle}</span>
+                  <IoFilm size={13} />
+                  <span className="truncate max-w-[220px]">{b2VideoTitle}</span>
                 </div>
               </div>
             )}
@@ -730,7 +1405,7 @@ export default function WatchPartyRoom({
                         onClick={stopScreenShare}
                         className="px-3 py-1 rounded-full bg-black text-white border border-white text-xs font-bold flex items-center gap-1.5 hover:bg-white hover:text-black cursor-pointer"
                       >
-                        <FiStopCircle size={12} />
+                        <IoStopCircle size={14} />
                         <span>Stop</span>
                       </button>
                     </div>
@@ -753,7 +1428,7 @@ export default function WatchPartyRoom({
                       onClick={startScreenShare}
                       className="mt-4 px-5 py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white font-display font-bold text-sm border-2 border-white shadow-[4px_4px_0px_#ffffff] flex items-center gap-2 cursor-pointer"
                     >
-                      <FiRadio size={15} />
+                      <IoRadio size={16} />
                       <span>Start Screen Broadcast</span>
                     </button>
                   </div>
@@ -761,135 +1436,382 @@ export default function WatchPartyRoom({
               </div>
             )}
 
-            {/* Floating Reactions Overlay */}
+            {/* Floating Animated SVG Reactions Overlay */}
             <div className="pointer-events-none absolute inset-0 overflow-hidden z-20">
               {reactions.map((r) => (
-                <motion.span
+                <motion.div
                   key={r.id}
-                  initial={{ y: 0, opacity: 1, scale: 0.8 }}
-                  animate={{ y: -160, opacity: 0, scale: 1.4 }}
-                  transition={{ duration: 1.3, ease: 'easeOut' }}
+                  initial={{ y: 0, opacity: 1, scale: 0.6 }}
+                  animate={{ y: -190, opacity: 0, scale: 1.35 }}
+                  transition={{ duration: 1.4, ease: 'easeOut' }}
                   style={{ left: `${r.left}%` }}
-                  className="absolute bottom-4 text-4xl select-none"
+                  className="absolute bottom-4 select-none flex items-center justify-center"
                 >
-                  {r.emoji}
-                </motion.span>
+                  <AnimatedEmojiArt reaction={r.reaction} size={42} floating />
+                </motion.div>
               ))}
             </div>
           </div>
 
-          {/* Integrated Playback Control Bar */}
-          <div className="px-3 sm:px-5 py-2.5 bg-[#0a0a0a] border-t border-white/15 flex flex-col gap-2 shrink-0">
-            <div className="flex items-center gap-2.5">
-              <span className="text-[11px] font-bold text-white/75 w-9 text-right">
+          {/* Auto-Hiding Modern Netflix / YouTube Inspired Playback Control Bar */}
+          <motion.div
+            initial={false}
+            animate={{
+              opacity: controlsVisible ? 1 : 0,
+              y: controlsVisible ? 0 : 18,
+            }}
+            transition={{ duration: 0.22 }}
+            className={`px-3 sm:px-5 pt-2 pb-3 bg-[#0a0a0a]/95 border-t border-white/15 flex flex-col gap-2 shrink-0 z-30 ${
+              controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+            }`}
+          >
+            {/* Scrubber with hover preview tooltip */}
+            <div className="flex items-center gap-3">
+              <span className="text-[11px] font-bold tabular-nums text-white/80 w-10 text-right">
                 {formatTime(currentTime)}
               </span>
               <div
-                className="flex-1 h-2 bg-white/20 rounded-full overflow-hidden cursor-pointer"
+                className="group relative flex-1 h-5 flex items-center cursor-pointer"
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+                  setHoverPercent(ratio * 100);
+                  setHoverTime(ratio * (duration || 0));
+                }}
+                onMouseLeave={() => setHoverTime(null)}
                 onClick={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
-                  const ratio = (e.clientX - rect.left) / rect.width;
+                  const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
                   seekTo(ratio * duration);
                 }}
               >
-                <div
-                  className="h-full bg-[#e50914] rounded-full transition-all"
-                  style={{ width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%` }}
-                />
+                {hoverTime !== null && (
+                  <div
+                    className="absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-black border border-white/30 text-[10px] font-extrabold text-white tabular-nums pointer-events-none"
+                    style={{ left: `${hoverPercent}%` }}
+                  >
+                    {formatTime(hoverTime)}
+                  </div>
+                )}
+                <div className="w-full h-1.5 group-hover:h-2.5 bg-white/20 rounded-full overflow-visible relative transition-all">
+                  <div
+                    className="h-full bg-[#e50914] rounded-full relative transition-all"
+                    style={{ width: `${duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0}%` }}
+                  >
+                    <span className="absolute right-0 top-1/2 -translate-y-1/2 translate-x-1/2 h-3.5 w-3.5 rounded-full bg-white border-2 border-[#e50914] opacity-0 group-hover:opacity-100 transition-opacity shadow" />
+                  </div>
+                </div>
               </div>
-              <span className="text-[11px] font-bold text-white/75 w-9">
+              <span className="text-[11px] font-bold tabular-nums text-white/60 w-10">
                 {formatTime(duration)}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 sm:gap-2">
+              {/* Left Transport Controls */}
+              <div className="flex items-center gap-1 sm:gap-1.5">
+                {episodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={playPrevEpisode}
+                    className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                    title="Previous Episode"
+                  >
+                    <IoPlaySkipBack size={18} />
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => seekTo(currentTime - 10)}
-                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-[#161616] hover:bg-white hover:text-black text-white border border-white/20 flex items-center justify-center transition-colors cursor-pointer"
+                  className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
                   title="Rewind 10s (Left Arrow)"
                 >
-                  <FiRotateCcw size={14} />
+                  <MdReplay10 size={24} />
                 </button>
 
                 <button
                   type="button"
                   onClick={togglePlay}
-                  className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-[#e50914] hover:bg-red-700 text-white flex items-center justify-center font-bold transition-colors cursor-pointer"
+                  className="h-10 w-10 sm:h-11 sm:w-11 rounded-full bg-[#e50914] hover:bg-red-600 text-white flex items-center justify-center shadow-[0_0_0_2px_rgba(255,255,255,0.25)] transition-transform hover:scale-105 active:scale-95 cursor-pointer"
                   title="Play / Pause (Space)"
                 >
-                  {isPlaying ? <FiPause size={16} /> : <FiPlay size={16} className="ml-0.5" />}
+                  {isPlaying ? <IoPause size={20} /> : <IoPlay size={20} className="ml-0.5" />}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => seekTo(currentTime + 10)}
-                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-[#161616] hover:bg-white hover:text-black text-white border border-white/20 flex items-center justify-center transition-colors cursor-pointer"
+                  className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
                   title="Fast Forward 10s (Right Arrow)"
                 >
-                  <FiRotateCw size={14} />
+                  <MdForward10 size={24} />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-white text-black hover:bg-zinc-200 flex items-center justify-center transition-colors cursor-pointer"
-                  title="Mute / Unmute (M)"
-                >
-                  {isMuted ? <FiVolumeX size={15} /> : <FiVolume2 size={15} />}
-                </button>
+                {episodes.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={playNextEpisode}
+                    disabled={currentEpisodeIndex >= episodes.length - 1}
+                    className="h-9 w-9 rounded-full hover:bg-white/15 disabled:opacity-35 text-white flex items-center justify-center transition-colors cursor-pointer"
+                    title="Next Episode"
+                  >
+                    <IoPlaySkipForward size={18} />
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  onClick={cyclePlaybackRate}
-                  className="h-8 sm:h-9 px-2.5 rounded-lg bg-[#161616] hover:bg-white hover:text-black text-white border border-white/20 text-xs font-extrabold cursor-pointer"
-                  title="Playback Speed"
-                >
-                  {playbackRate}x
-                </button>
+                {/* Volume + Hover Slider */}
+                <div className="group/vol flex items-center gap-1 ml-1">
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                    title="Mute / Unmute (M)"
+                  >
+                    {isMuted || volume === 0 ? (
+                      <IoVolumeMute size={20} className="text-[#e50914]" />
+                    ) : volume < 50 ? (
+                      <IoVolumeMedium size={20} />
+                    ) : (
+                      <IoVolumeHigh size={20} />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={isMuted ? 0 : volume}
+                    onChange={(e) => handleVolumeChange(Number(e.target.value))}
+                    aria-label="Volume"
+                    className="hidden md:block w-0 group-hover/vol:w-20 focus:w-20 opacity-0 group-hover/vol:opacity-100 focus:opacity-100 transition-all duration-200 accent-[#e50914] cursor-pointer h-1.5"
+                  />
+                </div>
+
+                {/* Selectable Speed Popover */}
+                <div className="relative ml-1">
+                  <button
+                    type="button"
+                    onClick={() => setActiveMenu((m) => (m === 'speed' ? null : 'speed'))}
+                    className={`h-8 px-2.5 rounded-full border text-xs font-extrabold tabular-nums transition-colors cursor-pointer ${
+                      activeMenu === 'speed'
+                        ? 'bg-[#e50914] text-white border-white'
+                        : 'bg-[#161616] hover:bg-white hover:text-black text-white border-white/20'
+                    }`}
+                    title="Select Playback Speed"
+                  >
+                    {playbackRate}x
+                  </button>
+                  {activeMenu === 'speed' && (
+                    <div className="absolute bottom-11 left-0 w-28 rounded-xl bg-[#0a0a0a] border-2 border-white shadow-[4px_4px_0px_#e50914] p-1 z-50">
+                      <div className="px-2 py-1 text-[10px] font-extrabold uppercase text-white/50">
+                        Speed
+                      </div>
+                      {PLAYBACK_RATES.map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => selectPlaybackRate(rate)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-bold flex items-center justify-between cursor-pointer ${
+                            playbackRate === rate
+                              ? 'bg-[#e50914] text-white'
+                              : 'text-white hover:bg-white/15'
+                          }`}
+                        >
+                          <span>{rate}x</span>
+                          {playbackRate === rate && <IoCheckmark size={13} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Selectable Quality Popover */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setActiveMenu((m) => (m === 'quality' ? null : 'quality'))}
+                    className={`h-8 px-2 rounded-full border flex items-center gap-1 text-xs font-bold transition-colors cursor-pointer ${
+                      activeMenu === 'quality'
+                        ? 'bg-[#e50914] text-white border-white'
+                        : 'bg-[#161616] hover:bg-white hover:text-black text-white border-white/20'
+                    }`}
+                    title="Select Stream Quality"
+                  >
+                    <MdHighQuality size={18} />
+                    <span className="hidden md:inline text-[11px]">
+                      {QUALITY_OPTIONS.find((q) => q.id === quality)?.label ?? 'Auto'}
+                    </span>
+                  </button>
+                  {activeMenu === 'quality' && (
+                    <div className="absolute bottom-11 left-0 w-32 rounded-xl bg-[#0a0a0a] border-2 border-white shadow-[4px_4px_0px_#e50914] p-1 z-50">
+                      <div className="px-2 py-1 text-[10px] font-extrabold uppercase text-white/50">
+                        Quality
+                      </div>
+                      {QUALITY_OPTIONS.map((q) => (
+                        <button
+                          key={q.id}
+                          type="button"
+                          onClick={() => selectQuality(q.id)}
+                          className={`w-full px-2.5 py-1.5 rounded-lg text-left text-xs font-bold flex items-center justify-between cursor-pointer ${
+                            quality === q.id
+                              ? 'bg-[#e50914] text-white'
+                              : 'text-white hover:bg-white/15'
+                          }`}
+                        >
+                          <span>{q.label}</span>
+                          {quality === q.id && <IoCheckmark size={13} />}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
-              {/* Real Animated Emoji Reactions + Zoom + Fullscreen */}
+              {/* Right: Real Animated Reactions + Subtitles + Episodes + Zoom + Fullscreen */}
               <div className="flex items-center gap-1 sm:gap-1.5">
-                <div className="hidden sm:flex items-center gap-1">
-                  {REACTION_EMOJIS.map((emoji) => (
-                    <button
-                      key={emoji}
+                <div className="hidden sm:flex items-center gap-1 bg-[#161616] px-1.5 py-1 rounded-full border border-white/15">
+                  {REACTION_LIST.map((reaction) => (
+                    <motion.button
+                      key={reaction.id}
                       type="button"
-                      onClick={(e) => triggerReaction(emoji, e)}
-                      className="h-8 w-8 rounded-lg bg-[#161616] hover:bg-[#e50914] border border-white/20 text-sm flex items-center justify-center transition-transform active:scale-125 cursor-pointer"
-                      title={`Burst ${emoji}`}
+                      whileHover={{ scale: 1.25, rotate: -6 }}
+                      whileTap={{ scale: 0.85 }}
+                      onClick={(e) => triggerReaction(reaction, e)}
+                      className="h-7 w-7 rounded-full hover:bg-[#e50914]/25 flex items-center justify-center cursor-pointer"
+                      title={reaction.label}
                     >
-                      {emoji}
-                    </button>
+                      <AnimatedEmojiArt reaction={reaction} size={20} />
+                    </motion.button>
                   ))}
                 </div>
+
+                {/* Subtitles Popover (Add, Change, Hide/Show, Remove) */}
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setActiveMenu((m) => (m === 'subtitles' ? null : 'subtitles'))}
+                    className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                      activeMenu === 'subtitles' || (subtitleTracks.length > 0 && subtitlesVisible)
+                        ? 'bg-[#e50914] text-white'
+                        : 'hover:bg-white/15 text-white'
+                    }`}
+                    title="Subtitles (.srt / .vtt)"
+                  >
+                    {subtitlesVisible && subtitleTracks.length > 0 ? (
+                      <MdSubtitles size={20} />
+                    ) : (
+                      <MdSubtitlesOff size={20} />
+                    )}
+                  </button>
+                  {activeMenu === 'subtitles' && (
+                    <div className="absolute bottom-12 right-0 w-64 rounded-xl bg-[#0a0a0a] border-2 border-white shadow-[4px_4px_0px_#e50914] p-2.5 z-50 space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-extrabold uppercase text-white/60">
+                          Subtitles (.srt / .vtt)
+                        </span>
+                        {subtitleTracks.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setSubtitlesVisible((v) => !v)}
+                            className="px-2 py-0.5 rounded bg-white text-black text-[10px] font-extrabold cursor-pointer"
+                          >
+                            {subtitlesVisible ? 'Hide' : 'Show'}
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => subtitleInputRef.current?.click()}
+                        className="w-full py-2 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <IoAddCircle size={15} />
+                        <span>{subtitleTracks.length > 0 ? 'Add / Change Subtitle File' : 'Load Subtitle File'}</span>
+                      </button>
+
+                      {subtitleTracks.length > 0 && (
+                        <div className="space-y-1 max-h-36 overflow-y-auto pt-1 border-t border-white/15">
+                          {subtitleTracks.map((track) => (
+                            <div
+                              key={track.id}
+                              className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-lg text-xs font-bold ${
+                                activeSubtitleId === track.id && subtitlesVisible
+                                  ? 'bg-white text-black'
+                                  : 'bg-[#161616] text-white'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setActiveSubtitleId(track.id);
+                                  setSubtitlesVisible(true);
+                                }}
+                                className="flex-1 text-left truncate cursor-pointer"
+                              >
+                                {track.label}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeSubtitleTrack(track.id)}
+                                className="p-1 rounded hover:bg-[#e50914] hover:text-white cursor-pointer"
+                                title="Remove subtitle"
+                              >
+                                <IoTrash size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Episodes Toggle Button (Click again to deactivate & close) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!theaterMode && activeTab === 'episodes') {
+                      setTheaterMode(true);
+                    } else {
+                      setTheaterMode(false);
+                      setActiveTab('episodes');
+                    }
+                  }}
+                  className={`h-9 px-2.5 rounded-full flex items-center gap-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                    activeTab === 'episodes' && !theaterMode
+                      ? 'bg-[#e50914] text-white'
+                      : 'hover:bg-white/15 text-white'
+                  }`}
+                  title="Toggle Episodes Panel"
+                >
+                  <IoList size={18} />
+                  {episodes.length > 0 && (
+                    <span className="hidden md:inline text-[11px] font-extrabold">{episodes.length}</span>
+                  )}
+                </button>
 
                 <button
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
-                  className={`h-8 w-8 sm:h-9 sm:w-9 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
-                    zoomed
-                      ? 'bg-[#e50914] text-white border-white'
-                      : 'bg-[#161616] text-white border-white/20 hover:bg-white hover:text-black'
+                  className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    zoomed ? 'bg-[#e50914] text-white' : 'hover:bg-white/15 text-white'
                   }`}
-                  title={zoomed ? 'Reset Zoom' : 'Zoom / Fill Screen'}
+                  title={zoomed ? 'Fit to Frame' : 'Zoom / Fill Screen'}
                 >
-                  {zoomed ? <FiZoomOut size={15} /> : <FiZoomIn size={15} />}
+                  <MdFitScreen size={20} />
                 </button>
 
                 <button
                   type="button"
                   onClick={toggleFullscreen}
-                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-lg bg-white text-black hover:bg-zinc-200 flex items-center justify-center transition-colors cursor-pointer"
+                  className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
                   title="Fullscreen (F)"
                 >
-                  {isFullscreen ? <FiMinimize size={15} /> : <FiMaximize size={15} />}
+                  {isFullscreen ? <RiFullscreenExitFill size={20} /> : <RiFullscreenFill size={20} />}
                 </button>
               </div>
             </div>
-          </div>
+          </motion.div>
         </section>
 
         {/* ── RIGHT SIDEBAR (Collapsible for Theater Mode + Responsive on Mobile) ── */}
@@ -905,30 +1827,39 @@ export default function WatchPartyRoom({
               {/* Voice & Cam Bar */}
               <div className="px-4 py-2.5 border-b-2 border-black bg-[#0a0a0a] text-white flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-2">
-                  <span className="h-2.5 w-2.5 rounded-full bg-[#e50914] animate-pulse" />
-                  <span className="font-display font-bold text-sm text-white">Voice &amp; Cam</span>
+                  <span
+                    className={`h-2.5 w-2.5 rounded-full ${
+                      lkConnected ? 'bg-[#e50914] animate-pulse' : 'bg-zinc-500'
+                    }`}
+                  />
+                  <span className="font-display font-bold text-sm text-white">
+                    Voice &amp; Cam
+                  </span>
+                  <span className="text-[10px] font-bold uppercase text-white/50">
+                    {lkConnected ? 'Live' : lkStatus === 'connecting' ? 'Connecting' : 'Standby'}
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setMicEnabled(!micEnabled)}
+                    onClick={toggleMic}
                     className={`p-2 rounded-lg border border-white/25 transition-colors cursor-pointer ${
                       micEnabled ? 'bg-[#e50914] text-white' : 'bg-[#161616] text-white hover:bg-white hover:text-black'
                     }`}
                     title={micEnabled ? 'Mute Mic' : 'Unmute Mic'}
                   >
-                    {micEnabled ? <FiMic size={14} /> : <FiMicOff size={14} />}
+                    {micEnabled ? <IoMic size={15} /> : <IoMicOff size={15} />}
                   </button>
                   <button
                     type="button"
-                    onClick={() => setCamEnabled(!camEnabled)}
+                    onClick={toggleCam}
                     className={`p-2 rounded-lg border border-white/25 transition-colors cursor-pointer ${
                       camEnabled ? 'bg-[#e50914] text-white' : 'bg-[#161616] text-white hover:bg-white hover:text-black'
                     }`}
                     title={camEnabled ? 'Disable Camera' : 'Enable Camera'}
                   >
-                    {camEnabled ? <FiVideo size={14} /> : <FiVideoOff size={14} />}
+                    {camEnabled ? <IoVideocam size={15} /> : <IoVideocamOff size={15} />}
                   </button>
                   <button
                     type="button"
@@ -938,78 +1869,113 @@ export default function WatchPartyRoom({
                     }`}
                     title="Screen Share"
                   >
-                    <FiShare size={14} />
+                    <IoShareOutline size={15} />
                   </button>
                 </div>
               </div>
 
               {/* Tabs */}
-              <div className="flex border-b-2 border-black bg-[#f6f3ee] p-1.5 gap-1.5 shrink-0">
+              <div className="flex border-b-2 border-black bg-[#f6f3ee] p-1.5 gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveTab('chat')}
-                  className={`flex-1 py-2 text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`flex-1 py-2 text-[11px] font-bold rounded-xl transition-colors flex items-center justify-center gap-1 cursor-pointer ${
                     activeTab === 'chat' ? 'bg-black text-white' : 'text-black hover:bg-white'
                   }`}
                 >
-                  <FiMessageSquare size={13} />
+                  <IoChatbubbles size={13} />
                   <span>Chat</span>
                 </button>
                 <button
                   type="button"
+                  onClick={() => setActiveTab('episodes')}
+                  className={`flex-1 py-2 text-[11px] font-bold rounded-xl transition-colors flex items-center justify-center gap-1 cursor-pointer ${
+                    activeTab === 'episodes' ? 'bg-[#e50914] text-white' : 'text-black hover:bg-white'
+                  }`}
+                >
+                  <IoList size={14} />
+                  <span>Eps{episodes.length > 0 ? ` (${episodes.length})` : ''}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setActiveTab('participants')}
-                  className={`flex-1 py-2 text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`flex-1 py-2 text-[11px] font-bold rounded-xl transition-colors flex items-center justify-center gap-1 cursor-pointer ${
                     activeTab === 'participants' ? 'bg-black text-white' : 'text-black hover:bg-white'
                   }`}
                 >
-                  <FiUsers size={13} />
-                  <span>Crew (3)</span>
+                  <IoPeople size={14} />
+                  <span>Crew</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('media')}
-                  className={`flex-1 py-2 text-xs font-bold rounded-xl transition-colors flex items-center justify-center gap-1.5 cursor-pointer ${
+                  className={`flex-1 py-2 text-[11px] font-bold rounded-xl transition-colors flex items-center justify-center gap-1 cursor-pointer ${
                     activeTab === 'media' ? 'bg-[#e50914] text-white' : 'text-black hover:bg-white'
                   }`}
                 >
-                  <FiFilm size={13} />
+                  <IoFilm size={13} />
                   <span>Source</span>
                 </button>
               </div>
+
+              {/* Hidden Folder & Multi-File Pickers (shared by Episodes & Source tabs) */}
+              <input
+                ref={folderInputRef}
+                type="file"
+                multiple
+                {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+                className="hidden"
+                onChange={(e) => loadEpisodeFiles(e.target.files)}
+              />
+              <input
+                ref={multiFileInputRef}
+                type="file"
+                multiple
+                accept="video/mp4,video/webm,video/quicktime,video/x-matroska,.mkv,.mp4,.webm,.mov,.m4v,.avi"
+                className="hidden"
+                onChange={(e) => loadEpisodeFiles(e.target.files)}
+              />
 
               {/* Tab 1: Chat + Mobile Reaction Strip */}
               {activeTab === 'chat' && (
                 <div className="flex-1 min-h-0 flex flex-col justify-between overflow-hidden">
                   <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
-                    {messages.map((m) => (
-                      <div key={m.id} className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-xs text-black">{m.sender}</span>
-                          {m.isHost && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#e50914] text-white text-[10px] font-bold">
-                              HOST
+                    {messages.map((m) => {
+                      const palette = getChatPalette(m.sender, m.isHost);
+                      return (
+                        <div key={m.id} className="space-y-1">
+                          <div className="flex items-center gap-2">
+                            <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${palette.pill}`}>
+                              {m.sender}
                             </span>
-                          )}
-                          <span className="text-[11px] text-zinc-500 font-medium">{m.time}</span>
+                            {m.isHost && (
+                              <span className="px-1.5 py-0.5 rounded bg-black text-white text-[10px] font-bold">
+                                HOST
+                              </span>
+                            )}
+                            <span className="text-[11px] text-zinc-500 font-medium">{m.time}</span>
+                          </div>
+                          <p className={`text-sm text-black ${palette.bg} p-2.5 rounded-xl border-2 ${palette.border} ${palette.shadow} leading-snug font-medium`}>
+                            {m.text}
+                          </p>
                         </div>
-                        <p className="text-sm text-black bg-white p-2.5 rounded-xl border-2 border-black shadow-[2px_2px_0px_#0a0a0a] leading-snug font-medium">
-                          {m.text}
-                        </p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Mobile emoji row */}
-                  <div className="flex sm:hidden items-center justify-around py-1.5 px-3 border-t border-black/15 bg-white">
-                    {REACTION_EMOJIS.map((emoji) => (
-                      <button
-                        key={emoji}
+                  <div className="flex sm:hidden items-center justify-around py-2 px-3 border-t border-black/15 bg-white">
+                    {REACTION_LIST.map((reaction) => (
+                      <motion.button
+                        key={reaction.id}
                         type="button"
-                        onClick={(e) => triggerReaction(emoji, e)}
-                        className="text-lg active:scale-125 transition-transform"
+                        whileTap={{ scale: 1.3 }}
+                        onClick={(e) => triggerReaction(reaction, e)}
+                        className="p-1 rounded-lg active:bg-[#e50914]/15"
+                        title={reaction.label}
                       >
-                        {emoji}
-                      </button>
+                        <AnimatedEmojiArt reaction={reaction} size={22} />
+                      </motion.button>
                     ))}
                   </div>
 
@@ -1025,36 +1991,193 @@ export default function WatchPartyRoom({
                       type="submit"
                       className="px-3.5 py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white border-2 border-black transition-colors cursor-pointer"
                     >
-                      <FiSend size={15} />
+                      <IoSend size={15} />
                     </button>
                   </form>
                 </div>
               )}
 
-              {/* Tab 2: Participants */}
+              {/* Tab 2: Netflix-Style Episodes & Folder Queue */}
+              {activeTab === 'episodes' && (
+                <div className="flex-1 min-h-0 flex flex-col bg-[#0d0d0d] text-white overflow-hidden">
+                  {/* Series / Season Header */}
+                  <div className="p-3.5 border-b border-white/15 bg-[#0a0a0a] space-y-2.5 shrink-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="px-1.5 py-0.5 rounded bg-[#e50914] text-white text-[10px] font-black uppercase tracking-wider">
+                            SERIES
+                          </span>
+                          <span className="text-[11px] font-bold text-white/60">
+                            {episodes.length} {episodes.length === 1 ? 'Episode' : 'Episodes'}
+                          </span>
+                        </div>
+                        <h3 className="font-display font-bold text-base text-white truncate mt-1">
+                          {seriesTitle}
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => folderInputRef.current?.click()}
+                        className="flex-1 py-2 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <RiFolderVideoFill size={15} />
+                        <span>Choose Folder</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => multiFileInputRef.current?.click()}
+                        className="py-2 px-3 rounded-lg bg-[#1c1c1c] hover:bg-white hover:text-black text-white border border-white/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <IoAddCircle size={15} />
+                        <span>Files</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Episode List */}
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                    {episodes.length === 0 ? (
+                      <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
+                        <div className="h-14 w-14 rounded-2xl bg-[#1a1a1a] border border-white/15 flex items-center justify-center text-[#e50914] mb-3">
+                          <IoFolderOpen size={28} />
+                        </div>
+                        <h4 className="font-display font-bold text-base text-white">
+                          Binge a Whole Folder
+                        </h4>
+                        <p className="text-xs text-white/60 mt-1 max-w-[230px] leading-relaxed">
+                          Pick a folder of episodes from your computer and click any episode to stream instantly.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => folderInputRef.current?.click()}
+                          className="mt-4 px-4 py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                        >
+                          <RiFolderVideoFill size={15} />
+                          <span>Pick Episode Folder</span>
+                        </button>
+                      </div>
+                    ) : (
+                      episodes.map((ep) => {
+                        const isActive = ep.id === currentEpisodeId;
+                        return (
+                          <button
+                            key={ep.id}
+                            type="button"
+                            onClick={() => playEpisode(ep)}
+                            className={`group w-full text-left rounded-xl overflow-hidden border transition-all cursor-pointer ${
+                              isActive
+                                ? 'bg-[#1c1c1c] border-[#e50914]'
+                                : 'bg-[#141414] border-white/10 hover:bg-[#1f1f1f] hover:border-white/30'
+                            }`}
+                          >
+                            <div className="p-2.5 flex items-center gap-3">
+                              <span
+                                className={`w-6 text-center font-display font-bold text-base tabular-nums shrink-0 ${
+                                  isActive ? 'text-[#e50914]' : 'text-white/50 group-hover:text-white'
+                                }`}
+                              >
+                                {ep.index}
+                              </span>
+
+                              {/* 16:9 Netflix-style Episode Thumbnail Tile */}
+                              <div className="relative w-20 h-12 rounded-lg bg-black border border-white/15 flex items-center justify-center shrink-0 overflow-hidden">
+                                <span className="font-display font-bold text-xs text-white/25">
+                                  EP {String(ep.index).padStart(2, '0')}
+                                </span>
+                                <div
+                                  className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                                    isActive ? 'bg-black/55 opacity-100' : 'bg-black/60 opacity-0 group-hover:opacity-100'
+                                  }`}
+                                >
+                                  {isActive && isPlaying ? (
+                                    <div className="flex items-end gap-0.5 h-4">
+                                      <span className="w-1 bg-[#e50914] animate-pulse h-3 rounded-full" />
+                                      <span className="w-1 bg-[#e50914] animate-bounce h-4 rounded-full" />
+                                      <span className="w-1 bg-[#e50914] animate-pulse h-2.5 rounded-full" />
+                                    </div>
+                                  ) : (
+                                    <div className="h-7 w-7 rounded-full bg-[#e50914] text-white flex items-center justify-center">
+                                      <IoPlay size={13} className="ml-0.5" />
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Episode Details */}
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-xs font-bold text-white truncate">
+                                    {ep.title}
+                                  </p>
+                                </div>
+                                <div className="flex items-center gap-2 mt-1 text-[10px] font-semibold text-white/55">
+                                  <span>{ep.sizeLabel}</span>
+                                  {ep.duration ? <span>• {formatTime(ep.duration)}</span> : null}
+                                  {isActive && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#e50914] text-white text-[9px] font-black uppercase">
+                                      Playing
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Netflix-style Watch Progress Bar */}
+                            <div className="h-1 w-full bg-white/10">
+                              <div
+                                className="h-full bg-[#e50914] transition-all"
+                                style={{ width: `${ep.progressPct}%` }}
+                              />
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Tab 3: Participants (LiveKit Crew + Camera Tiles + Sync Check) */}
               {activeTab === 'participants' && (
                 <div className="flex-1 overflow-y-auto p-4 space-y-3">
-                  <div className="text-xs font-extrabold uppercase text-black tracking-wider">
-                    On the Couch
+                  <div className="flex items-center justify-between">
+                    <div className="text-xs font-extrabold uppercase text-black tracking-wider">
+                      On the Couch ({crewMembers.length})
+                    </div>
+                    <button
+                      type="button"
+                      onClick={pullAndCatchUpSync}
+                      className="px-2.5 py-1 rounded-lg bg-black hover:bg-[#e50914] text-white text-[11px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <IoSync size={12} />
+                      <span>Sync All</span>
+                    </button>
                   </div>
-                  {[
-                    { initial: 'H', name: 'Host User (You)', sub: 'Playback Boss', badge: 'Host', isHost: true },
-                    { initial: 'A', name: 'Alex Hunter', sub: '14ms drift', badge: 'Viewer', isHost: false },
-                    { initial: 'M', name: 'Maria Rossi', sub: '8ms drift', badge: 'Viewer', isHost: false },
-                  ].map((p) => (
-                    <div key={p.name} className="p-3 rounded-xl border-2 border-black bg-white shadow-[3px_3px_0px_#0a0a0a] flex items-center justify-between">
-                      <div className="flex items-center gap-3">
-                        <div className={`h-9 w-9 rounded-full font-display font-bold flex items-center justify-center text-sm text-white ${p.isHost ? 'bg-[#e50914]' : 'bg-black'}`}>
-                          {p.initial}
+                  {crewMembers.map((p) => (
+                    <div key={p.identity} className="p-3 rounded-xl border-2 border-black bg-white shadow-[3px_3px_0px_#0a0a0a] space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className={`h-9 w-9 rounded-full font-display font-bold flex items-center justify-center text-sm text-white shrink-0 ${p.isLocal ? 'bg-[#e50914]' : 'bg-black'}`}>
+                            {p.name.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-black truncate">{p.name}</div>
+                            <div className="text-xs text-zinc-500 font-medium flex items-center gap-1.5">
+                              <span>{p.micOn ? 'Mic On' : 'Muted'}</span>
+                              <span>•</span>
+                              <span>{lkConnected ? `${driftMs}ms sync` : 'Connecting'}</span>
+                            </div>
+                          </div>
                         </div>
-                        <div>
-                          <div className="text-sm font-bold text-black">{p.name}</div>
-                          <div className="text-xs text-zinc-500 font-medium">{p.sub}</div>
-                        </div>
+                        <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 ${p.isLocal ? 'bg-[#e50914] text-white' : 'bg-black text-white'}`}>
+                          {p.isLocal ? 'You' : 'Live'}
+                        </span>
                       </div>
-                      <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${p.isHost ? 'bg-[#e50914] text-white' : 'bg-black text-white'}`}>
-                        {p.badge}
-                      </span>
+                      {p.camOn && p.videoTrack && <CrewVideoTile track={p.videoTrack} />}
                     </div>
                   ))}
                 </div>
@@ -1073,7 +2196,7 @@ export default function WatchPartyRoom({
                   {/* Mode A: YouTube */}
                   <form onSubmit={handleApplyYoutubeUrl} className="space-y-2 pt-3 border-t-2 border-black/10">
                     <label className="text-xs font-extrabold text-black uppercase tracking-wider flex items-center gap-1.5">
-                      <FiPlay className="text-[#e50914]" />
+                      <IoPlay className="text-[#e50914]" />
                       <span>YouTube URL</span>
                     </label>
                     <input
@@ -1091,12 +2214,21 @@ export default function WatchPartyRoom({
                     </button>
                   </form>
 
-                  {/* Mode B: Custom Backblaze B2 Upload & Stream UI */}
+                  {/* Mode B: Custom Backblaze B2 Upload & Episode Folder */}
                   <div className="space-y-2.5 pt-3 border-t-2 border-black/10">
                     <label className="text-xs font-extrabold text-black uppercase tracking-wider flex items-center gap-1.5">
-                      <FiFilm className="text-[#e50914]" />
-                      <span>Backblaze B2 Vault</span>
+                      <IoFilm className="text-[#e50914]" />
+                      <span>Backblaze B2 &amp; Episode Folder</span>
                     </label>
+
+                    <button
+                      type="button"
+                      onClick={() => folderInputRef.current?.click()}
+                      className="w-full py-2.5 px-3 rounded-xl bg-black hover:bg-[#e50914] text-white text-xs font-bold flex items-center justify-center gap-2 border-2 border-black transition-colors cursor-pointer"
+                    >
+                      <RiFolderVideoFill size={15} />
+                      <span>Choose Episode Folder (Netflix Queue)</span>
+                    </button>
 
                     <input
                       ref={fileInputRef}
@@ -1120,9 +2252,9 @@ export default function WatchPartyRoom({
                       }}
                       className="w-full p-4 rounded-2xl border-2 border-dashed border-black bg-white hover:bg-[#e50914]/5 text-center flex flex-col items-center gap-1.5 transition-colors cursor-pointer"
                     >
-                      <FiUploadCloud size={22} className="text-[#e50914]" />
+                      <IoCloudUpload size={22} className="text-[#e50914]" />
                       <span className="text-xs font-extrabold text-black">
-                        Drop MP4 / WebM / MKV or Click to Upload
+                        Drop Single Video or Click to Upload
                       </span>
                       <span className="text-[11px] text-zinc-500 font-medium">
                         Streams directly via Backblaze B2
@@ -1182,7 +2314,7 @@ export default function WatchPartyRoom({
                   {/* Mode C: Live Screen */}
                   <div className="space-y-2 pt-3 border-t-2 border-black/10">
                     <label className="text-xs font-extrabold text-black uppercase tracking-wider flex items-center gap-1.5">
-                      <FiRadio className="text-[#e50914]" />
+                      <IoRadio className="text-[#e50914]" />
                       <span>Live Screen Feed</span>
                     </label>
                     <button
