@@ -257,6 +257,10 @@ export default function WatchPartyRoom({
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [savedAssets, setSavedAssets] = useState<B2AssetItem[]>([]);
   const [deletingAsset, setDeletingAsset] = useState<string | null>(null);
+  const [videoTitleVisible, setVideoTitleVisible] = useState(true);
+  const videoTitleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [theaterHintVisible, setTheaterHintVisible] = useState(false);
+  const theaterHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [seriesTitle, setSeriesTitle] = useState('Watch Queue');
   const [currentEpisodeId, setCurrentEpisodeId] = useState<string | null>(null);
@@ -475,7 +479,13 @@ export default function WatchPartyRoom({
         setControlsVisible(false);
       }, 2800);
     }
-  }, [isPlaying, activeMenu]);
+    // Also briefly reveal the theater hint when mouse moves in theater mode
+    if (theaterMode) {
+      setTheaterHintVisible(true);
+      if (theaterHintTimerRef.current) clearTimeout(theaterHintTimerRef.current);
+      theaterHintTimerRef.current = setTimeout(() => setTheaterHintVisible(false), 3000);
+    }
+  }, [isPlaying, activeMenu, theaterMode]);
 
   useEffect(() => {
     if (!isPlaying || activeMenu !== null) {
@@ -490,6 +500,33 @@ export default function WatchPartyRoom({
       if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     };
   }, [isPlaying, activeMenu]);
+
+  // Show video title on modeB, then fade out after 4s when playing
+  useEffect(() => {
+    if (playbackMode !== 'modeB') return;
+    setVideoTitleVisible(true);
+    if (videoTitleTimerRef.current) clearTimeout(videoTitleTimerRef.current);
+    if (isPlaying) {
+      videoTitleTimerRef.current = setTimeout(() => setVideoTitleVisible(false), 4000);
+    }
+    return () => {
+      if (videoTitleTimerRef.current) clearTimeout(videoTitleTimerRef.current);
+    };
+  }, [b2VideoUrl, b2VideoTitle, isPlaying, playbackMode]);
+
+  // Show "Show Panels" hint when theater mode activates, auto-hide after 5s
+  useEffect(() => {
+    if (theaterHintTimerRef.current) clearTimeout(theaterHintTimerRef.current);
+    if (theaterMode) {
+      setTheaterHintVisible(true);
+      theaterHintTimerRef.current = setTimeout(() => setTheaterHintVisible(false), 5000);
+    } else {
+      setTheaterHintVisible(false);
+    }
+    return () => {
+      if (theaterHintTimerRef.current) clearTimeout(theaterHintTimerRef.current);
+    };
+  }, [theaterMode]);
 
   // Keep HTML5 <video> textTracks synced with subtitle selection & visibility
   useEffect(() => {
@@ -1851,17 +1888,22 @@ export default function WatchPartyRoom({
               )}
 
               {theaterMode ? (
-                <button
+                <motion.button
+                  initial={false}
+                  animate={{ opacity: theaterHintVisible ? 1 : 0 }}
+                  transition={{ duration: 0.5 }}
                   type="button"
                   onClick={() => {
                     setTheaterMode(false);
                     setMobileLandscape(false);
+                    setTheaterHintVisible(true);
                   }}
-                  className="px-3 py-1 rounded-lg bg-white text-black text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
+                  onMouseEnter={() => setTheaterHintVisible(true)}
+                  className={`px-3 py-1 rounded-lg bg-white text-black text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0 ${theaterHintVisible ? 'pointer-events-auto' : 'pointer-events-none'}`}
                 >
                   <IoClose size={14} />
                   <span>Show Panels (Esc)</span>
-                </button>
+                </motion.button>
               ) : (
                 <span className="text-xs font-bold text-white/60 uppercase tracking-wider shrink-0">
                   {userRole === 'host' ? 'Host Controls' : 'Viewer (Synced)'}
@@ -1985,10 +2027,15 @@ export default function WatchPartyRoom({
                     e.target.value = '';
                   }}
                 />
-                <div className="absolute top-3 left-3 px-3 py-1 rounded-full bg-[#e50914] text-white text-xs font-bold flex items-center gap-1.5">
-                  <IoFilm size={13} />
-                  <span className="truncate max-w-[220px]">{b2VideoTitle}</span>
-                </div>
+                <motion.div
+                  initial={false}
+                  animate={{ opacity: videoTitleVisible ? 1 : 0 }}
+                  transition={{ duration: 0.6 }}
+                  className="absolute top-3 left-3 flex items-center gap-1.5 pointer-events-none"
+                >
+                  <IoFilm size={13} className="text-white/70 shrink-0" />
+                  <span className="text-white text-xs font-bold truncate max-w-[220px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">{b2VideoTitle}</span>
+                </motion.div>
               </div>
             )}
 
@@ -2091,10 +2138,10 @@ export default function WatchPartyRoom({
             initial={false}
             animate={{
               opacity: controlsVisible ? 1 : 0,
-              y: controlsVisible ? 0 : 18,
+              y: controlsVisible ? 0 : 56,
             }}
-            transition={{ duration: 0.22 }}
-            className={`px-3 sm:px-5 pt-2 pb-3 bg-[#0a0a0a]/95 border-t border-white/15 flex flex-col gap-2 shrink-0 z-30 ${
+            transition={{ duration: 0.25, ease: 'easeInOut' }}
+            className={`absolute bottom-0 left-0 right-0 px-3 sm:px-5 pt-3 pb-3 bg-gradient-to-t from-black/95 via-black/80 to-transparent flex flex-col gap-2 z-30 ${
               controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
             }`}
           >
