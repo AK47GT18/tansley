@@ -90,7 +90,7 @@ export default function Home() {
 
         <nav className="hidden md:flex items-center gap-8 text-sm font-extrabold uppercase tracking-wider text-white/80">
           <a href="#modes" className="hover:text-[#e50914] transition-colors">Playback Modes</a>
-          <Link href="/rooms/party-alpha-01" className="hover:text-[#e50914] transition-colors">Live Room</Link>
+          <Link href="/rooms" className="hover:text-[#e50914] transition-colors">All Rooms</Link>
           <Link href="/api/health" className="hover:text-[#e50914] transition-colors">Health</Link>
         </nav>
 
@@ -150,10 +150,10 @@ export default function Home() {
             {/* Bold Action Row */}
             <div className="flex flex-wrap items-center gap-4 pt-2">
               <Link
-                href="/rooms/party-alpha-01"
+                href="/rooms"
                 className="px-7 py-4 rounded-2xl bg-[#e50914] hover:bg-red-700 hover:-translate-y-0.5 text-white font-display font-bold text-lg border-2 border-white shadow-[5px_5px_0px_#ffffff] flex items-center gap-2.5 transition-all"
               >
-                <span>Jump Into Party Room</span>
+                <span>Browse &amp; Join Rooms</span>
                 <FiArrowRight size={20} />
               </Link>
               <Link
@@ -295,6 +295,7 @@ export default function Home() {
             <span className="text-white/70">Neon · Better Auth · LiveKit · Backblaze B2</span>
           </div>
           <div className="flex items-center gap-6">
+            <Link href="/rooms" className="hover:text-[#e50914] transition-colors">All Rooms</Link>
             <Link href="/login" className="hover:text-[#e50914] transition-colors">Login</Link>
             <Link href="/register" className="hover:text-[#e50914] transition-colors">Sign Up</Link>
             <Link href="/rooms/party-alpha-01" className="hover:text-[#e50914] transition-colors">Demo Room</Link>

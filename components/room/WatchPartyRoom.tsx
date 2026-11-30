@@ -33,6 +33,8 @@ import {
   IoTrash,
   IoSync,
   IoShareSocial,
+  IoPhoneLandscapeOutline,
+  IoPhonePortraitOutline,
 } from 'react-icons/io5';
 import {
   FaWhatsapp,
@@ -228,9 +230,14 @@ export default function WatchPartyRoom({
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPercent, setHoverPercent] = useState(0);
 
-  // YouTube (Mode A)
-  const [youtubeUrl, setYoutubeUrl] = useState('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
-  const [youtubeVideoId, setYoutubeVideoId] = useState('dQw4w9WgXcQ');
+  // YouTube (Mode A) — only pre-load sample video in demo room party-alpha-01
+  const isDemoRoom = roomId === 'party-alpha-01';
+  const [youtubeUrl, setYoutubeUrl] = useState(
+    isDemoRoom ? 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' : '',
+  );
+  const [youtubeVideoId, setYoutubeVideoId] = useState(
+    isDemoRoom ? 'dQw4w9WgXcQ' : '',
+  );
   const ytContainerRef = useRef<HTMLDivElement>(null);
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
 
@@ -254,10 +261,11 @@ export default function WatchPartyRoom({
   const [screenSharing, setScreenSharing] = useState(false);
   const [screenError, setScreenError] = useState<string | null>(null);
 
-  // Layout / Panels / Auto-Hide Controls / Fullscreen
+  // Layout / Panels / Auto-Hide Controls / Fullscreen / Mobile Landscape
   const stageWrapperRef = useRef<HTMLDivElement>(null);
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
+  const [mobileLandscape, setMobileLandscape] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [activeMenu, setActiveMenu] = useState<'speed' | 'quality' | 'subtitles' | null>(null);
@@ -275,6 +283,8 @@ export default function WatchPartyRoom({
   const reactionSeqRef = useRef(0);
   const clientIdRef = useRef(`client-${Math.random().toString(36).slice(2, 9)}`);
   const lastLocalActionAtRef = useRef(0);
+  const isApplyingRemoteRef = useRef(false);
+  const pendingRemoteSyncRef = useRef<{ position: number; isPlaying: boolean; rate: number } | null>(null);
   const youtubeVideoIdRef = useRef(youtubeVideoId);
   youtubeVideoIdRef.current = youtubeVideoId;
   const [lkConnected, setLkConnected] = useState(false);
@@ -312,20 +322,21 @@ export default function WatchPartyRoom({
       .catch(() => {});
   }, []);
 
-  // Initialize YouTube IFrame Player API for Mode A
+  // Initialize YouTube IFrame Player API for Mode A (only when a videoId is set)
   useEffect(() => {
-    if (playbackMode !== 'modeA') {
+    if (playbackMode !== 'modeA' || !youtubeVideoId) {
       if (ytPlayerRef.current) {
         try { ytPlayerRef.current.destroy(); } catch {}
         ytPlayerRef.current = null;
       }
       return;
     }
+    if (ytPlayerRef.current) return;
 
     let cancelled = false;
 
     const createPlayer = () => {
-      if (cancelled || !ytContainerRef.current || !window.YT?.Player) return;
+      if (cancelled || !ytContainerRef.current || !window.YT?.Player || !youtubeVideoIdRef.current) return;
       if (ytPlayerRef.current) {
         try { ytPlayerRef.current.destroy(); } catch {}
       }
@@ -345,6 +356,19 @@ export default function WatchPartyRoom({
             if (d > 0) setDuration(d);
             e.target.setPlaybackRate(playbackRate);
             if (isMuted) e.target.mute();
+            const pending = pendingRemoteSyncRef.current;
+            if (pending) {
+              pendingRemoteSyncRef.current = null;
+              isApplyingRemoteRef.current = true;
+              e.target.setPlaybackRate(pending.rate);
+              e.target.seekTo(pending.position, true);
+              setCurrentTime(pending.position);
+              if (pending.isPlaying) {
+                e.target.playVideo();
+                setIsPlaying(true);
+              }
+              setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
+            }
           },
           onStateChange: (e) => {
             if (cancelled) return;
@@ -353,8 +377,16 @@ export default function WatchPartyRoom({
               setIsPlaying(true);
               const d = e.target.getDuration();
               if (d > 0) setDuration(d);
+              if (!isApplyingRemoteRef.current) {
+                lastLocalActionAtRef.current = Date.now();
+                broadcastSyncRef.current({ isPlaying: true, position: e.target.getCurrentTime() || 0 });
+              }
             } else if (YTState && (e.data === YTState.PAUSED || e.data === YTState.ENDED)) {
               setIsPlaying(false);
+              if (!isApplyingRemoteRef.current && e.data === YTState.PAUSED) {
+                lastLocalActionAtRef.current = Date.now();
+                broadcastSyncRef.current({ isPlaying: false, position: e.target.getCurrentTime() || 0 });
+              }
             }
           },
         },
@@ -380,7 +412,7 @@ export default function WatchPartyRoom({
     return () => {
       cancelled = true;
     };
-  }, [playbackMode]);
+  }, [playbackMode, Boolean(youtubeVideoId)]);
 
   // Auto-hide bottom player controls when playing & idle
   const revealControls = useCallback(() => {
@@ -500,9 +532,25 @@ export default function WatchPartyRoom({
       if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
         setYoutubeVideoId(sync.youtubeVideoId);
         if (ytPlayerRef.current) {
+          isApplyingRemoteRef.current = true;
           if (sync.isPlaying) ytPlayerRef.current.loadVideoById(sync.youtubeVideoId);
           else if (ytPlayerRef.current.cueVideoById) ytPlayerRef.current.cueVideoById(sync.youtubeVideoId);
+          setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
+        } else {
+          pendingRemoteSyncRef.current = {
+            position: targetPos,
+            isPlaying: sync.isPlaying,
+            rate: sync.rate,
+          };
         }
+      }
+
+      if (sync.mode === 'modeA' && !ytPlayerRef.current && sync.youtubeVideoId) {
+        pendingRemoteSyncRef.current = {
+          position: targetPos,
+          isPlaying: sync.isPlaying,
+          rate: sync.rate,
+        };
       }
 
       const livePos =
@@ -514,6 +562,7 @@ export default function WatchPartyRoom({
 
       const drift = Math.abs((Number.isNaN(livePos) ? currentTime : livePos) - targetPos);
       if (drift > 2.0) {
+        isApplyingRemoteRef.current = true;
         setCurrentTime(targetPos);
         if (sync.mode === 'modeA' && ytPlayerRef.current) {
           ytPlayerRef.current.seekTo(targetPos, true);
@@ -523,6 +572,7 @@ export default function WatchPartyRoom({
         }
         setSyncNotice(`Synced to ${formatTime(targetPos)}`);
         setTimeout(() => setSyncNotice(null), 2500);
+        setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
       }
 
       if (sync.rate !== playbackRate) {
@@ -536,6 +586,7 @@ export default function WatchPartyRoom({
       }
 
       if (sync.isPlaying !== isPlaying) {
+        isApplyingRemoteRef.current = true;
         setIsPlaying(sync.isPlaying);
         if (sync.mode === 'modeA' && ytPlayerRef.current) {
           if (sync.isPlaying) ytPlayerRef.current.playVideo();
@@ -545,6 +596,7 @@ export default function WatchPartyRoom({
           if (sync.isPlaying) videoRef.current.play().catch(() => {});
           else videoRef.current.pause();
         }
+        setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
       }
     },
     [playbackMode, youtubeVideoId, currentTime, playbackRate, isPlaying],
@@ -943,6 +995,20 @@ export default function WatchPartyRoom({
     } catch {}
   }, []);
 
+  const toggleMobileLandscape = useCallback(async () => {
+    const next = !mobileLandscape;
+    setMobileLandscape(next);
+    setTheaterMode(next);
+    try {
+      const orientation = screen.orientation as { lock?: (o: string) => Promise<void>; unlock?: () => void };
+      if (next && orientation?.lock) {
+        await orientation.lock('landscape');
+      } else if (!next && orientation?.unlock) {
+        orientation.unlock();
+      }
+    } catch {}
+  }, [mobileLandscape]);
+
   // Keyboard shortcuts: Esc restores panels, Space play/pause, Arrows seek -10/+10, M mute, F fullscreen
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -957,6 +1023,7 @@ export default function WatchPartyRoom({
 
       if (e.key === 'Escape') {
         setTheaterMode(false);
+        setMobileLandscape(false);
         setActiveMenu(null);
       } else if (e.key === ' ') {
         e.preventDefault();
@@ -1313,9 +1380,13 @@ export default function WatchPartyRoom({
           onMouseLeave={() => {
             if (isPlaying && activeMenu === null) setControlsVisible(false);
           }}
-          className={`w-full aspect-video max-h-[42dvh] sm:max-h-[48dvh] lg:aspect-auto lg:max-h-none lg:h-full lg:flex-1 bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
-            isPlaying && !controlsVisible ? 'cursor-none' : ''
-          }`}
+          className={`bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
+            mobileLandscape
+              ? 'fixed inset-0 z-50 w-dvh h-dvw origin-top-left rotate-90 translate-x-full'
+              : theaterMode
+                ? 'w-full flex-1 h-full lg:flex-1'
+                : 'w-full aspect-video max-h-[40dvh] sm:max-h-[46dvh] lg:aspect-auto lg:max-h-none lg:h-full lg:flex-1'
+          } ${isPlaying && !controlsVisible ? 'cursor-none' : ''}`}
         >
 
           {/* Mode Switcher Bar */}
@@ -1359,7 +1430,10 @@ export default function WatchPartyRoom({
             {theaterMode ? (
               <button
                 type="button"
-                onClick={() => setTheaterMode(false)}
+                onClick={() => {
+                  setTheaterMode(false);
+                  setMobileLandscape(false);
+                }}
                 className="px-3 py-1 rounded-lg bg-white text-black text-xs font-extrabold flex items-center gap-1 cursor-pointer shrink-0"
               >
                 <IoClose size={14} />
@@ -1375,9 +1449,38 @@ export default function WatchPartyRoom({
           {/* Video Canvas */}
           <div className="flex-1 min-h-0 bg-[#0a0a0a] relative flex items-center justify-center overflow-hidden">
             {playbackMode === 'modeA' && (
-              <div className={`w-full h-full transition-transform duration-300 ${zoomed ? 'scale-125' : 'scale-100'}`}>
-                <div ref={ytContainerRef} className="w-full h-full" />
-              </div>
+              youtubeVideoId ? (
+                <div className={`w-full h-full transition-transform duration-300 ${zoomed ? 'scale-125' : 'scale-100'}`}>
+                  <div ref={ytContainerRef} className="w-full h-full" />
+                </div>
+              ) : (
+                <div className="p-4 sm:p-6 text-center flex flex-col items-center justify-center max-w-md w-full">
+                  <div className="h-12 w-12 rounded-2xl bg-[#e50914] text-white flex items-center justify-center mb-3 border-2 border-white">
+                    <IoPlay size={22} className="ml-0.5" />
+                  </div>
+                  <h3 className="font-display text-lg sm:text-2xl font-bold text-white">
+                    Paste a YouTube Video to Start
+                  </h3>
+                  <p className="text-xs text-white/65 mt-1 mb-3">
+                    Or switch to Hosted B2 / Live Screen above.
+                  </p>
+                  <form onSubmit={handleApplyYoutubeUrl} className="w-full flex gap-2">
+                    <input
+                      type="url"
+                      value={youtubeUrl}
+                      onChange={(e) => setYoutubeUrl(e.target.value)}
+                      placeholder="https://www.youtube.com/watch?v=..."
+                      className="flex-1 px-3 py-2 rounded-xl bg-[#161616] border border-white/25 text-base sm:text-xs font-semibold text-white placeholder:text-white/40 focus:outline-none focus:border-[#e50914]"
+                    />
+                    <button
+                      type="submit"
+                      className="px-4 py-2 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                    >
+                      Load
+                    </button>
+                  </form>
+                </div>
+              )
             )}
 
             {playbackMode === 'modeB' && (
@@ -1569,14 +1672,14 @@ export default function WatchPartyRoom({
               </span>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-1 sm:gap-2">
               {/* Left Transport Controls */}
-              <div className="flex items-center gap-1 sm:gap-1.5">
+              <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
                 {episodes.length > 0 && (
                   <button
                     type="button"
                     onClick={playPrevEpisode}
-                    className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                    className="hidden sm:flex h-9 w-9 rounded-full hover:bg-white/15 text-white items-center justify-center transition-colors cursor-pointer"
                     title="Previous Episode"
                   >
                     <IoPlaySkipBack size={18} />
@@ -1586,28 +1689,28 @@ export default function WatchPartyRoom({
                 <button
                   type="button"
                   onClick={() => seekTo(currentTime - 10)}
-                  className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
+                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-transform active:scale-90 cursor-pointer shrink-0"
                   title="Rewind 10s (Left Arrow)"
                 >
-                  <MdReplay10 size={24} />
+                  <MdReplay10 size={21} />
                 </button>
 
                 <button
                   type="button"
                   onClick={togglePlay}
-                  className="h-10 w-10 sm:h-11 sm:w-11 rounded-full bg-[#e50914] hover:bg-red-600 text-white flex items-center justify-center shadow-[0_0_0_2px_rgba(255,255,255,0.25)] transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+                  className="h-9 w-9 sm:h-11 sm:w-11 rounded-full bg-[#e50914] hover:bg-red-600 text-white flex items-center justify-center shadow-[0_0_0_2px_rgba(255,255,255,0.25)] transition-transform hover:scale-105 active:scale-95 cursor-pointer shrink-0"
                   title="Play / Pause (Space)"
                 >
-                  {isPlaying ? <IoPause size={20} /> : <IoPlay size={20} className="ml-0.5" />}
+                  {isPlaying ? <IoPause size={18} /> : <IoPlay size={18} className="ml-0.5" />}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => seekTo(currentTime + 10)}
-                  className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-transform active:scale-90 cursor-pointer"
+                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-transform active:scale-90 cursor-pointer shrink-0"
                   title="Fast Forward 10s (Right Arrow)"
                 >
-                  <MdForward10 size={24} />
+                  <MdForward10 size={21} />
                 </button>
 
                 {episodes.length > 0 && (
@@ -1615,7 +1718,7 @@ export default function WatchPartyRoom({
                     type="button"
                     onClick={playNextEpisode}
                     disabled={currentEpisodeIndex >= episodes.length - 1}
-                    className="h-9 w-9 rounded-full hover:bg-white/15 disabled:opacity-35 text-white flex items-center justify-center transition-colors cursor-pointer"
+                    className="hidden sm:flex h-9 w-9 rounded-full hover:bg-white/15 disabled:opacity-35 text-white items-center justify-center transition-colors cursor-pointer"
                     title="Next Episode"
                   >
                     <IoPlaySkipForward size={18} />
@@ -1623,19 +1726,19 @@ export default function WatchPartyRoom({
                 )}
 
                 {/* Volume + Hover Slider */}
-                <div className="group/vol flex items-center gap-1 ml-1">
+                <div className="group/vol flex items-center gap-1 ml-0.5 sm:ml-1">
                   <button
                     type="button"
                     onClick={toggleMute}
-                    className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                    className="h-8 w-8 sm:h-9 sm:w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
                     title="Mute / Unmute (M)"
                   >
                     {isMuted || volume === 0 ? (
-                      <IoVolumeMute size={20} className="text-[#e50914]" />
+                      <IoVolumeMute size={18} className="text-[#e50914]" />
                     ) : volume < 50 ? (
-                      <IoVolumeMedium size={20} />
+                      <IoVolumeMedium size={18} />
                     ) : (
-                      <IoVolumeHigh size={20} />
+                      <IoVolumeHigh size={18} />
                     )}
                   </button>
                   <input
@@ -1687,8 +1790,8 @@ export default function WatchPartyRoom({
                   )}
                 </div>
 
-                {/* Selectable Quality Popover */}
-                <div className="relative">
+                {/* Selectable Quality Popover (desktop/tablet) */}
+                <div className="relative hidden sm:block">
                   <button
                     type="button"
                     onClick={() => setActiveMenu((m) => (m === 'quality' ? null : 'quality'))}
@@ -1855,7 +1958,7 @@ export default function WatchPartyRoom({
                 <button
                   type="button"
                   onClick={() => setZoomed((z) => !z)}
-                  className={`h-9 w-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`hidden sm:flex h-9 w-9 rounded-full items-center justify-center transition-colors cursor-pointer ${
                     zoomed ? 'bg-[#e50914] text-white' : 'hover:bg-white/15 text-white'
                   }`}
                   title={zoomed ? 'Fit to Frame' : 'Zoom / Fill Screen'}
@@ -1863,13 +1966,25 @@ export default function WatchPartyRoom({
                   <MdFitScreen size={20} />
                 </button>
 
+                {/* Mobile Landscape Rotate Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleMobileLandscape}
+                  className={`lg:hidden h-8 w-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                    mobileLandscape ? 'bg-[#e50914] text-white' : 'hover:bg-white/15 text-white'
+                  }`}
+                  title={mobileLandscape ? 'Exit Landscape' : 'Rotate to Landscape'}
+                >
+                  {mobileLandscape ? <IoPhonePortraitOutline size={18} /> : <IoPhoneLandscapeOutline size={18} />}
+                </button>
+
                 <button
                   type="button"
                   onClick={toggleFullscreen}
-                  className="h-9 w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
+                  className="h-8 w-8 sm:h-9 sm:w-9 rounded-full hover:bg-white/15 text-white flex items-center justify-center transition-colors cursor-pointer"
                   title="Fullscreen (F)"
                 >
-                  {isFullscreen ? <RiFullscreenExitFill size={20} /> : <RiFullscreenFill size={20} />}
+                  {isFullscreen ? <RiFullscreenExitFill size={18} /> : <RiFullscreenFill size={18} />}
                 </button>
               </div>
             </div>
