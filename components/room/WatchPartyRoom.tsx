@@ -261,6 +261,7 @@ export default function WatchPartyRoom({
   const videoTitleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theaterHintVisible, setTheaterHintVisible] = useState(false);
   const theaterHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isHoveringControlsRef = useRef(false);
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [seriesTitle, setSeriesTitle] = useState('Watch Queue');
   const [currentEpisodeId, setCurrentEpisodeId] = useState<string | null>(null);
@@ -470,14 +471,14 @@ export default function WatchPartyRoom({
     };
   }, [playbackMode, Boolean(youtubeVideoId)]);
 
-  // Auto-hide bottom player controls when playing & idle
+  // Auto-hide bottom player controls when idle or cursor is not on controls
   const revealControls = useCallback(() => {
     setControlsVisible(true);
     if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
-    if (isPlaying && activeMenu === null) {
+    if (activeMenu === null && !isHoveringControlsRef.current) {
       inactivityTimerRef.current = setTimeout(() => {
-        setControlsVisible(false);
-      }, 2800);
+        if (!isHoveringControlsRef.current) setControlsVisible(false);
+      }, 2500);
     }
     // Also briefly reveal the theater hint when mouse moves in theater mode
     if (theaterMode) {
@@ -485,21 +486,21 @@ export default function WatchPartyRoom({
       if (theaterHintTimerRef.current) clearTimeout(theaterHintTimerRef.current);
       theaterHintTimerRef.current = setTimeout(() => setTheaterHintVisible(false), 3000);
     }
-  }, [isPlaying, activeMenu, theaterMode]);
+  }, [activeMenu, theaterMode]);
 
   useEffect(() => {
-    if (!isPlaying || activeMenu !== null) {
+    if (activeMenu !== null || isHoveringControlsRef.current) {
       setControlsVisible(true);
       if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
       return;
     }
     inactivityTimerRef.current = setTimeout(() => {
-      setControlsVisible(false);
-    }, 2800);
+      if (!isHoveringControlsRef.current) setControlsVisible(false);
+    }, 2500);
     return () => {
       if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
     };
-  }, [isPlaying, activeMenu]);
+  }, [activeMenu]);
 
   // Show video title on modeB, fade out after 5s regardless of play state
   useEffect(() => {
@@ -2145,6 +2146,20 @@ export default function WatchPartyRoom({
               y: controlsVisible ? 0 : 56,
             }}
             transition={{ duration: 0.25, ease: 'easeInOut' }}
+            onMouseEnter={() => {
+              isHoveringControlsRef.current = true;
+              setControlsVisible(true);
+              if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+            }}
+            onMouseLeave={() => {
+              isHoveringControlsRef.current = false;
+              if (activeMenu === null) {
+                if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+                inactivityTimerRef.current = setTimeout(() => {
+                  if (!isHoveringControlsRef.current) setControlsVisible(false);
+                }, 1200);
+              }
+            }}
             className={`absolute bottom-0 left-0 right-0 px-3 sm:px-5 pt-3 pb-3 bg-gradient-to-t from-black/95 via-black/80 to-transparent flex flex-col gap-2 z-30 ${
               controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
             }`}

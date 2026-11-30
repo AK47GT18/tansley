@@ -1,6 +1,8 @@
 import { Suspense } from 'react';
 import Link from 'next/link';
+import { headers } from 'next/headers';
 import { connection } from 'next/server';
+import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { rooms, user } from '@/lib/db/schema';
 import { sql } from 'drizzle-orm';
@@ -75,6 +77,76 @@ async function StatsSummary() {
   );
 }
 
+async function HeaderAuthActions() {
+  await connection();
+  let sessionUser: { name?: string | null; email?: string | null } | null = null;
+  try {
+    const session = await auth.api.getSession({ headers: await headers() });
+    sessionUser = session?.user ?? null;
+  } catch {
+    sessionUser = null;
+  }
+
+  if (sessionUser) {
+    const displayName = sessionUser.name || sessionUser.email?.split('@')[0] || 'Crew';
+    return (
+      <>
+        <span className="hidden sm:inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#161616] border border-white/20 text-white text-xs font-bold">
+          <span className="h-2 w-2 rounded-full bg-emerald-400" />
+          <span className="max-w-[120px] truncate">{displayName}</span>
+        </span>
+        <Link
+          href="/rooms"
+          className="px-4 py-2 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-sm font-bold border-2 border-white shadow-[3px_3px_0px_#ffffff] transition-all"
+        >
+          My Rooms
+        </Link>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <Link
+        href="/login"
+        className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors"
+      >
+        Sign In
+      </Link>
+      <Link
+        href="/register"
+        className="px-4 py-2 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-sm font-bold border-2 border-white shadow-[3px_3px_0px_#ffffff] transition-all"
+      >
+        Join Free
+      </Link>
+    </>
+  );
+}
+
+async function HeroSecondaryAction() {
+  await connection();
+  let signedIn = false;
+  try {
+    const session = await auth.api.getSession({ headers: await headers() });
+    signedIn = Boolean(session?.user);
+  } catch {
+    signedIn = false;
+  }
+
+  if (signedIn) {
+    return null;
+  }
+
+  return (
+    <Link
+      href="/register"
+      className="px-7 py-4 rounded-2xl bg-white hover:bg-zinc-200 hover:-translate-y-0.5 text-black font-display font-bold text-lg border-2 border-white flex items-center gap-2 transition-all"
+    >
+      <span>Create Free Account</span>
+    </Link>
+  );
+}
+
 export default function Home() {
   return (
     <div className="min-h-screen w-full flex flex-col bg-[#0a0a0a] text-white selection:bg-[#e50914] selection:text-white animate-fade-in">
@@ -107,18 +179,13 @@ export default function Home() {
             </Suspense>
           </div>
 
-          <Link
-            href="/login"
-            className="px-4 py-2 rounded-xl bg-white hover:bg-zinc-200 text-black text-sm font-bold transition-colors"
+          <Suspense
+            fallback={
+              <div className="h-9 w-36 rounded-xl bg-white/10 animate-pulse" />
+            }
           >
-            Sign In
-          </Link>
-          <Link
-            href="/register"
-            className="px-4 py-2 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-sm font-bold border-2 border-white shadow-[3px_3px_0px_#ffffff] transition-all"
-          >
-            Join Free
-          </Link>
+            <HeaderAuthActions />
+          </Suspense>
         </div>
       </header>
 
@@ -156,12 +223,9 @@ export default function Home() {
                 <span>Browse &amp; Join Rooms</span>
                 <FiArrowRight size={20} />
               </Link>
-              <Link
-                href="/register"
-                className="px-7 py-4 rounded-2xl bg-white hover:bg-zinc-200 hover:-translate-y-0.5 text-black font-display font-bold text-lg border-2 border-white flex items-center gap-2 transition-all"
-              >
-                <span>Create Free Account</span>
-              </Link>
+              <Suspense fallback={null}>
+                <HeroSecondaryAction />
+              </Suspense>
             </div>
           </div>
 
