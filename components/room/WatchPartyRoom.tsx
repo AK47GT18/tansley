@@ -501,18 +501,16 @@ export default function WatchPartyRoom({
     };
   }, [isPlaying, activeMenu]);
 
-  // Show video title on modeB, then fade out after 4s when playing
+  // Show video title on modeB, fade out after 5s regardless of play state
   useEffect(() => {
     if (playbackMode !== 'modeB') return;
     setVideoTitleVisible(true);
     if (videoTitleTimerRef.current) clearTimeout(videoTitleTimerRef.current);
-    if (isPlaying) {
-      videoTitleTimerRef.current = setTimeout(() => setVideoTitleVisible(false), 4000);
-    }
+    videoTitleTimerRef.current = setTimeout(() => setVideoTitleVisible(false), 5000);
     return () => {
       if (videoTitleTimerRef.current) clearTimeout(videoTitleTimerRef.current);
     };
-  }, [b2VideoUrl, b2VideoTitle, isPlaying, playbackMode]);
+  }, [b2VideoUrl, b2VideoTitle, playbackMode]);
 
   // Show "Show Panels" hint when theater mode activates, auto-hide after 5s
   useEffect(() => {
@@ -1804,7 +1802,7 @@ export default function WatchPartyRoom({
           onMouseMove={revealControls}
           onTouchStart={revealControls}
           onMouseLeave={() => {
-            if (isPlaying && activeMenu === null) setControlsVisible(false);
+            if (activeMenu === null) setControlsVisible(false);
           }}
           className={`bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
             isMobileLandscapeActive
@@ -2030,11 +2028,17 @@ export default function WatchPartyRoom({
                 <motion.div
                   initial={false}
                   animate={{ opacity: videoTitleVisible ? 1 : 0 }}
-                  transition={{ duration: 0.6 }}
-                  className="absolute top-3 left-3 flex items-center gap-1.5 pointer-events-none"
+                  transition={{ duration: 0.8 }}
+                  className="absolute bottom-16 left-4 right-4 pointer-events-none"
                 >
-                  <IoFilm size={13} className="text-white/70 shrink-0" />
-                  <span className="text-white text-xs font-bold truncate max-w-[220px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">{b2VideoTitle}</span>
+                  {/* Gradient scrim so text reads on any video */}
+                  <div className="absolute inset-x-0 bottom-0 h-28 bg-gradient-to-t from-black/70 to-transparent -z-10 rounded-b-xl" />
+                  <p className="text-white/60 text-[11px] font-semibold uppercase tracking-widest mb-1 drop-shadow-[0_1px_3px_rgba(0,0,0,1)]">
+                    Now Playing
+                  </p>
+                  <h2 className="text-white text-2xl sm:text-3xl font-display font-extrabold leading-tight drop-shadow-[0_2px_8px_rgba(0,0,0,1)] truncate max-w-[80vw]">
+                    {b2VideoTitle}
+                  </h2>
                 </motion.div>
               </div>
             )}
