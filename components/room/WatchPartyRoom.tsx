@@ -32,7 +32,15 @@ import {
   IoList,
   IoTrash,
   IoSync,
+  IoShareSocial,
 } from 'react-icons/io5';
+import {
+  FaWhatsapp,
+  FaInstagram,
+  FaTelegramPlane,
+  FaFacebookF,
+} from 'react-icons/fa';
+import { FaXTwitter } from 'react-icons/fa6';
 import {
   RiFullscreenFill,
   RiFullscreenExitFill,
@@ -285,6 +293,8 @@ export default function WatchPartyRoom({
   ]);
   const [inputMessage, setInputMessage] = useState('');
   const [copiedLink, setCopiedLink] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
 
   // Load saved B2 assets if logged in
   useEffect(() => {
@@ -1223,11 +1233,28 @@ export default function WatchPartyRoom({
 
               <button
                 type="button"
-                onClick={handleCopyLink}
+                onClick={async () => {
+                  const url = typeof window !== 'undefined' ? window.location.href : '';
+                  setShareUrl(url);
+                  const isMobile = typeof window !== 'undefined' && (window.innerWidth < 768 || 'ontouchstart' in window);
+                  if (isMobile && typeof navigator !== 'undefined' && navigator.share) {
+                    try {
+                      await navigator.share({
+                        title: `Join ${initialRoomName} on Tansley`,
+                        text: `Come watch together in room ${roomId}!`,
+                        url,
+                      });
+                      return;
+                    } catch {
+                      // User cancelled or fallback to modal
+                    }
+                  }
+                  setShareModalOpen(true);
+                }}
                 className="px-3 py-1.5 rounded-xl border-2 border-white bg-[#0a0a0a] hover:bg-white hover:text-black text-xs font-bold text-white flex items-center gap-1.5 transition-colors cursor-pointer"
               >
-                {copiedLink ? <IoCheckmark className="text-[#e50914]" size={15} /> : <IoCopyOutline size={14} />}
-                <span className="hidden sm:inline">{copiedLink ? 'Copied!' : 'Invite'}</span>
+                {copiedLink ? <IoCheckmark className="text-[#e50914]" size={15} /> : <IoShareSocial size={15} />}
+                <span className="hidden sm:inline">{copiedLink ? 'Copied!' : 'Share'}</span>
               </button>
 
               <Link
@@ -1997,22 +2024,22 @@ export default function WatchPartyRoom({
                 </div>
               )}
 
-              {/* Tab 2: Netflix-Style Episodes & Folder Queue */}
+              {/* Tab 2: Netflix-Style Episodes & Folder Queue (White Background) */}
               {activeTab === 'episodes' && (
-                <div className="flex-1 min-h-0 flex flex-col bg-[#0d0d0d] text-white overflow-hidden">
+                <div className="flex-1 min-h-0 flex flex-col bg-white text-black overflow-hidden">
                   {/* Series / Season Header */}
-                  <div className="p-3.5 border-b border-white/15 bg-[#0a0a0a] space-y-2.5 shrink-0">
+                  <div className="p-3.5 border-b-2 border-black bg-white space-y-2.5 shrink-0">
                     <div className="flex items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="px-1.5 py-0.5 rounded bg-[#e50914] text-white text-[10px] font-black uppercase tracking-wider">
                             SERIES
                           </span>
-                          <span className="text-[11px] font-bold text-white/60">
+                          <span className="text-[11px] font-bold text-zinc-600">
                             {episodes.length} {episodes.length === 1 ? 'Episode' : 'Episodes'}
                           </span>
                         </div>
-                        <h3 className="font-display font-bold text-base text-white truncate mt-1">
+                        <h3 className="font-display font-bold text-base text-black truncate mt-1">
                           {seriesTitle}
                         </h3>
                       </div>
@@ -2022,7 +2049,7 @@ export default function WatchPartyRoom({
                       <button
                         type="button"
                         onClick={() => folderInputRef.current?.click()}
-                        className="flex-1 py-2 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        className="flex-1 py-2 px-3 rounded-lg bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold border-2 border-black shadow-[2px_2px_0px_#0a0a0a] flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <RiFolderVideoFill size={15} />
                         <span>Choose Folder</span>
@@ -2030,7 +2057,7 @@ export default function WatchPartyRoom({
                       <button
                         type="button"
                         onClick={() => multiFileInputRef.current?.click()}
-                        className="py-2 px-3 rounded-lg bg-[#1c1c1c] hover:bg-white hover:text-black text-white border border-white/20 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                        className="py-2 px-3 rounded-lg bg-black hover:bg-zinc-800 text-white border-2 border-black text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <IoAddCircle size={15} />
                         <span>Files</span>
@@ -2039,22 +2066,22 @@ export default function WatchPartyRoom({
                   </div>
 
                   {/* Episode List */}
-                  <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                  <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-white">
                     {episodes.length === 0 ? (
                       <div className="h-full flex flex-col items-center justify-center text-center px-4 py-8">
-                        <div className="h-14 w-14 rounded-2xl bg-[#1a1a1a] border border-white/15 flex items-center justify-center text-[#e50914] mb-3">
+                        <div className="h-14 w-14 rounded-2xl bg-[#f6f3ee] border-2 border-black shadow-[3px_3px_0px_#0a0a0a] flex items-center justify-center text-[#e50914] mb-3">
                           <IoFolderOpen size={28} />
                         </div>
-                        <h4 className="font-display font-bold text-base text-white">
+                        <h4 className="font-display font-bold text-base text-black">
                           Binge a Whole Folder
                         </h4>
-                        <p className="text-xs text-white/60 mt-1 max-w-[230px] leading-relaxed">
+                        <p className="text-xs text-zinc-600 mt-1 max-w-[230px] leading-relaxed font-medium">
                           Pick a folder of episodes from your computer and click any episode to stream instantly.
                         </p>
                         <button
                           type="button"
                           onClick={() => folderInputRef.current?.click()}
-                          className="mt-4 px-4 py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer"
+                          className="mt-4 px-4 py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold border-2 border-black shadow-[3px_3px_0px_#0a0a0a] flex items-center gap-2 cursor-pointer"
                         >
                           <RiFolderVideoFill size={15} />
                           <span>Pick Episode Folder</span>
@@ -2068,24 +2095,24 @@ export default function WatchPartyRoom({
                             key={ep.id}
                             type="button"
                             onClick={() => playEpisode(ep)}
-                            className={`group w-full text-left rounded-xl overflow-hidden border transition-all cursor-pointer ${
+                            className={`group w-full text-left rounded-xl overflow-hidden border-2 transition-all cursor-pointer ${
                               isActive
-                                ? 'bg-[#1c1c1c] border-[#e50914]'
-                                : 'bg-[#141414] border-white/10 hover:bg-[#1f1f1f] hover:border-white/30'
+                                ? 'bg-red-50 border-[#e50914] shadow-[3px_3px_0px_#e50914]'
+                                : 'bg-white border-black hover:bg-[#f6f3ee] shadow-[2px_2px_0px_#0a0a0a]'
                             }`}
                           >
                             <div className="p-2.5 flex items-center gap-3">
                               <span
                                 className={`w-6 text-center font-display font-bold text-base tabular-nums shrink-0 ${
-                                  isActive ? 'text-[#e50914]' : 'text-white/50 group-hover:text-white'
+                                  isActive ? 'text-[#e50914]' : 'text-zinc-500 group-hover:text-black'
                                 }`}
                               >
                                 {ep.index}
                               </span>
 
                               {/* 16:9 Netflix-style Episode Thumbnail Tile */}
-                              <div className="relative w-20 h-12 rounded-lg bg-black border border-white/15 flex items-center justify-center shrink-0 overflow-hidden">
-                                <span className="font-display font-bold text-xs text-white/25">
+                              <div className="relative w-20 h-12 rounded-lg bg-black border border-black flex items-center justify-center shrink-0 overflow-hidden">
+                                <span className="font-display font-bold text-xs text-white/40">
                                   EP {String(ep.index).padStart(2, '0')}
                                 </span>
                                 <div
@@ -2110,11 +2137,11 @@ export default function WatchPartyRoom({
                               {/* Episode Details */}
                               <div className="flex-1 min-w-0">
                                 <div className="flex items-center gap-1.5">
-                                  <p className="text-xs font-bold text-white truncate">
+                                  <p className="text-xs font-bold text-black truncate">
                                     {ep.title}
                                   </p>
                                 </div>
-                                <div className="flex items-center gap-2 mt-1 text-[10px] font-semibold text-white/55">
+                                <div className="flex items-center gap-2 mt-1 text-[10px] font-semibold text-zinc-600">
                                   <span>{ep.sizeLabel}</span>
                                   {ep.duration ? <span>• {formatTime(ep.duration)}</span> : null}
                                   {isActive && (
@@ -2127,7 +2154,7 @@ export default function WatchPartyRoom({
                             </div>
 
                             {/* Netflix-style Watch Progress Bar */}
-                            <div className="h-1 w-full bg-white/10">
+                            <div className="h-1 w-full bg-zinc-200">
                               <div
                                 className="h-full bg-[#e50914] transition-all"
                                 style={{ width: `${ep.progressPct}%` }}
@@ -2331,6 +2358,110 @@ export default function WatchPartyRoom({
           )}
         </AnimatePresence>
       </div>
+
+      {/* ── DESKTOP SOCIAL SHARE MODAL (WhatsApp, IG, Telegram, X, Facebook + Copy) ── */}
+      {shareModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          onClick={() => setShareModalOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl bg-white text-black border-4 border-black shadow-[8px_8px_0px_#e50914] p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="h-8 w-8 rounded-lg bg-[#e50914] text-white flex items-center justify-center">
+                  <IoShareSocial size={18} />
+                </span>
+                <h3 className="font-display font-bold text-xl text-black">
+                  Invite the Couch Crew
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalOpen(false)}
+                className="h-8 w-8 rounded-lg border-2 border-black hover:bg-black hover:text-white flex items-center justify-center cursor-pointer"
+                aria-label="Close share modal"
+              >
+                <IoClose size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-5 gap-2">
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(`Join my Tansley watch party "${initialRoomName}": ${shareUrl}`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex flex-col items-center gap-1.5 p-2.5 rounded-xl border-2 border-black bg-[#25D366] text-white hover:scale-105 transition-transform"
+              >
+                <FaWhatsapp size={20} />
+                <span className="text-[10px] font-extrabold">WhatsApp</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={() => {
+                  handleCopyLink();
+                  window.open('https://www.instagram.com/', '_blank', 'noopener,noreferrer');
+                }}
+                className="flex flex-col items-center gap-1.5 p-2.5 rounded-xl border-2 border-black bg-[#E4405F] text-white hover:scale-105 transition-transform cursor-pointer"
+                title="Copies room link & opens Instagram"
+              >
+                <FaInstagram size={20} />
+                <span className="text-[10px] font-extrabold">Instagram</span>
+              </button>
+
+              <a
+                href={`https://t.me/share/url?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`Join "${initialRoomName}" on Tansley!`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex flex-col items-center gap-1.5 p-2.5 rounded-xl border-2 border-black bg-[#26A5E4] text-white hover:scale-105 transition-transform"
+              >
+                <FaTelegramPlane size={20} />
+                <span className="text-[10px] font-extrabold">Telegram</span>
+              </a>
+
+              <a
+                href={`https://twitter.com/intent/tweet?url=${encodeURIComponent(shareUrl)}&text=${encodeURIComponent(`Watch party live on Tansley: ${initialRoomName}`)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex flex-col items-center gap-1.5 p-2.5 rounded-xl border-2 border-black bg-black text-white hover:scale-105 transition-transform"
+              >
+                <FaXTwitter size={20} />
+                <span className="text-[10px] font-extrabold">X</span>
+              </a>
+
+              <a
+                href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex flex-col items-center gap-1.5 p-2.5 rounded-xl border-2 border-black bg-[#1877F2] text-white hover:scale-105 transition-transform"
+              >
+                <FaFacebookF size={20} />
+                <span className="text-[10px] font-extrabold">Facebook</span>
+              </a>
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              <input
+                type="text"
+                readOnly
+                value={shareUrl}
+                className="flex-1 px-3 py-2 rounded-xl bg-[#f6f3ee] border-2 border-black text-xs font-bold text-black truncate"
+              />
+              <button
+                type="button"
+                onClick={handleCopyLink}
+                className="px-3.5 py-2 rounded-xl bg-[#e50914] hover:bg-red-700 text-white border-2 border-black text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                {copiedLink ? <IoCheckmark size={14} /> : <IoCopyOutline size={14} />}
+                <span>{copiedLink ? 'Copied!' : 'Copy'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
