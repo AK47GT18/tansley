@@ -125,6 +125,8 @@ interface YTPlayerInstance {
   unMute: () => void;
   setVolume: (volume: number) => void;
   setPlaybackRate: (rate: number) => void;
+  getPlaybackRate: () => number;
+  getAvailablePlaybackRates: () => number[];
   setPlaybackQuality?: (quality: string) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
@@ -292,6 +294,11 @@ export default function WatchPartyRoom({
   const isUserInitiatedActionRef = useRef(false);
   const [requiresUserGestureToPlay, setRequiresUserGestureToPlay] = useState(false);
   const pendingRemoteSyncRef = useRef<{ position: number; isPlaying: boolean; rate: number } | null>(null);
+  // Drift correction engine refs
+  const lastSeekAtRef = useRef(0);           // ms timestamp of last hard seek — cooldown guard
+  const isCorrectionPendingRef = useRef(false); // blocks re-entry while a rate or seek correction is active
+  const nominalRateRef = useRef(1);          // the host-intended playback rate before we applied a correction
+  const triggerReactionRef = useRef<((reaction: ReactionMeta, event?: React.MouseEvent<HTMLButtonElement>) => void) | null>(null);
   const youtubeVideoIdRef = useRef(youtubeVideoId);
   youtubeVideoIdRef.current = youtubeVideoId;
 
@@ -615,8 +622,72 @@ export default function WatchPartyRoom({
             ? videoRef.current.currentTime
             : currentTime;
 
-      const drift = Math.abs((Number.isNaN(livePos) ? currentTime : livePos) - targetPos);
-      if (drift > 2.5) {
+      const rawPos = Number.isNaN(livePos) ? currentTime : livePos;
+
+      // --- 3-Level Drift Correction Engine ---
+      // Level 0: never correct while BUFFERING — that would fight the buffer
+      const ytState = ytPlayerRef.current?.getPlayerState?.();
+      const YTStateNow = (window as Window & { YT?: { PlayerState: { BUFFERING: number; PLAYING: number } } }).YT?.PlayerState;
+      if (YTStateNow && ytState === YTStateNow.BUFFERING) return;
+      // Also skip if a correction is already in-flight
+      if (isCorrectionPendingRef.current) return;
+
+      const signedDrift = targetPos - rawPos; // positive = viewer is behind
+      const absDrift = Math.abs(signedDrift);
+
+      // Level 1: < 250 ms — imperceptible, ignore
+      if (absDrift < 0.25) {
+        // If we were rate-correcting, restore normal speed now that drift is gone
+        if (sync.mode === 'modeA' && ytPlayerRef.current) {
+          try {
+            const curRate = ytPlayerRef.current.getPlaybackRate();
+            if (curRate !== nominalRateRef.current) {
+              ytPlayerRef.current.setPlaybackRate(nominalRateRef.current);
+            }
+          } catch {}
+        }
+        if (sync.mode === 'modeB' && videoRef.current) {
+          if (videoRef.current.playbackRate !== nominalRateRef.current) {
+            videoRef.current.playbackRate = nominalRateRef.current;
+          }
+        }
+      } else if (absDrift < 1.5) {
+        // Level 2: 250 ms – 1500 ms — gentle playback-rate nudge, no seek
+        nominalRateRef.current = sync.rate;
+        if (sync.mode === 'modeA' && ytPlayerRef.current) {
+          const availRates = ytPlayerRef.current.getAvailablePlaybackRates?.() ?? [];
+          // Pick nearest supported rate that gently corrects direction
+          const wantFast = signedDrift > 0;
+          // Prefer small corrections: 1.25 behind / 0.75 ahead; fall back if unsupported
+          const candidates = wantFast ? [1.25, 1.5, 1.0] : [0.75, 0.5, 1.0];
+          const chosenRate = candidates.find((r) => availRates.includes(r)) ?? sync.rate;
+          const curRate = ytPlayerRef.current.getPlaybackRate?.() ?? 1;
+          if (chosenRate !== curRate) {
+            isCorrectionPendingRef.current = true;
+            ytPlayerRef.current.setPlaybackRate(chosenRate);
+            // After 2 s restore to nominal — by then drift should be corrected
+            setTimeout(() => {
+              try { ytPlayerRef.current?.setPlaybackRate(nominalRateRef.current); } catch {}
+              isCorrectionPendingRef.current = false;
+            }, 2000);
+          }
+        } else if (sync.mode === 'modeB' && videoRef.current) {
+          const correctionRate = signedDrift > 0 ? 1.08 : 0.93;
+          if (videoRef.current.playbackRate !== correctionRate) {
+            isCorrectionPendingRef.current = true;
+            videoRef.current.playbackRate = correctionRate;
+            setTimeout(() => {
+              if (videoRef.current) videoRef.current.playbackRate = nominalRateRef.current;
+              isCorrectionPendingRef.current = false;
+            }, 2000);
+          }
+        }
+      } else {
+        // Level 3: > 1500 ms — controlled seekTo with 8 s cooldown (never reload the player)
+        const now = Date.now();
+        if (now - lastSeekAtRef.current < 8000) return; // still in cooldown
+        lastSeekAtRef.current = now;
+        isCorrectionPendingRef.current = true;
         isApplyingRemoteRef.current = true;
         setCurrentTime(targetPos);
         if (sync.mode === 'modeA' && ytPlayerRef.current) {
@@ -629,16 +700,21 @@ export default function WatchPartyRoom({
         setTimeout(() => setSyncNotice(null), 2500);
         setTimeout(() => {
           isApplyingRemoteRef.current = false;
-        }, 2000);
+          isCorrectionPendingRef.current = false;
+        }, 3000);
       }
 
       if (sync.rate !== playbackRate) {
+        nominalRateRef.current = sync.rate; // keep track so rate-correction can restore to this
         setPlaybackRate(sync.rate);
-        if (sync.mode === 'modeA' && ytPlayerRef.current) {
-          try { ytPlayerRef.current.setPlaybackRate(sync.rate); } catch {}
-        }
-        if (sync.mode === 'modeB' && videoRef.current) {
-          videoRef.current.playbackRate = sync.rate;
+        // Only apply to player if we're not mid-correction (the correction timer will restore it)
+        if (!isCorrectionPendingRef.current) {
+          if (sync.mode === 'modeA' && ytPlayerRef.current) {
+            try { ytPlayerRef.current.setPlaybackRate(sync.rate); } catch {}
+          }
+          if (sync.mode === 'modeB' && videoRef.current) {
+            videoRef.current.playbackRate = sync.rate;
+          }
         }
       }
 
@@ -695,6 +771,32 @@ export default function WatchPartyRoom({
         applyRemoteSyncRef.current(data.sync, data.serverNow);
       }
     } catch {}
+  }, [roomId]);
+
+  // Hybrid chat history + HTTP fallback polling (so messages work even if LiveKit DataChannel drops or user joins late)
+  useEffect(() => {
+    let active = true;
+    const fetchMessages = async () => {
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/messages`, { cache: 'no-store' });
+        if (!res.ok || !active) return;
+        const data = await res.json();
+        if (Array.isArray(data?.messages) && data.messages.length > 0) {
+          setMessages((prev) => {
+            const existingIds = new Set(prev.map((m) => m.id));
+            const incoming = data.messages.filter((m: { id: string }) => !existingIds.has(m.id));
+            if (incoming.length === 0) return prev;
+            return [...prev, ...incoming];
+          });
+        }
+      } catch {}
+    };
+    fetchMessages();
+    const timer = setInterval(fetchMessages, 4000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
   }, [roomId]);
 
   // Online / Offline detection + automatic catch-up on reconnect + periodic sync check (stable deps!)
@@ -815,7 +917,7 @@ export default function WatchPartyRoom({
         try {
           const msg = JSON.parse(new TextDecoder().decode(payload));
           if (msg?.type === 'SYNC_STATE') {
-            applyRemoteSync(
+            applyRemoteSyncRef.current(
               {
                 mode: msg.mode,
                 youtubeVideoId: msg.youtubeVideoId,
@@ -844,7 +946,7 @@ export default function WatchPartyRoom({
           } else if (msg?.type === 'REACTION' && msg.reactionId) {
             const match = REACTION_LIST.find((r) => r.id === msg.reactionId);
             if (match) {
-              triggerReaction(match);
+              triggerReactionRef.current?.(match);
             }
           } else if (msg?.type === 'HOST_MUTE_PARTICIPANT' && msg.targetIdentity) {
             if (lkRoomRef.current?.localParticipant.identity === msg.targetIdentity) {
@@ -877,7 +979,7 @@ export default function WatchPartyRoom({
       room.disconnect();
       lkRoomRef.current = null;
     };
-  }, [roomId, triggerReaction]);
+  }, [roomId]);
 
   // Real Mic & Camera toggles wired to LiveKit with WebRTC acoustic cancellation
   const toggleMic = useCallback(async () => {
@@ -1239,6 +1341,8 @@ export default function WatchPartyRoom({
     }
   }, []);
 
+  triggerReactionRef.current = triggerReaction;
+
   // Mode C: Real Browser Screen Capture
   const stopScreenShare = useCallback(() => {
     if (screenStreamRef.current) {
@@ -1381,21 +1485,35 @@ export default function WatchPartyRoom({
       },
     ]);
 
-    // Broadcast chat message over LiveKit data channel to all participants
+    // 1. Instant LiveKit DataChannel broadcast to all participants
+    const payload = {
+      type: 'CHAT_MESSAGE',
+      id: msgId,
+      sender: isHost ? 'Host' : 'Viewer',
+      text,
+      time: timeStr,
+      isHost,
+    };
+
     if (lkRoomRef.current && lkRoomRef.current.state === 'connected') {
       try {
-        const payload = {
-          type: 'CHAT_MESSAGE',
-          id: msgId,
-          sender: isHost ? 'Host' : 'Viewer',
-          text,
-          time: timeStr,
-          isHost,
-        };
         const encoded = new TextEncoder().encode(JSON.stringify(payload));
         lkRoomRef.current.localParticipant.publishData(encoded, { reliable: true }).catch(() => {});
       } catch {}
     }
+
+    // 2. Persist & fallback delivery via HTTP API so late joiners and offline/reconnecting peers still receive it
+    fetch(`/api/rooms/${encodeURIComponent(roomId)}/messages`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: msgId,
+        sender: payload.sender,
+        text,
+        time: timeStr,
+        isHost,
+      }),
+    }).catch(() => {});
 
     setInputMessage('');
   };

@@ -14,6 +14,7 @@ export const metadata = {
 async function RoomContent({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
 
+  let canonicalRoomId = id;
   let roomName = id === 'party-alpha-01' ? 'Friday Night Popcorn Party' : `Watch Party #${id.slice(0, 10)}`;
   let userRole: 'host' | 'viewer' = id === 'party-alpha-01' ? 'host' : 'viewer';
 
@@ -25,6 +26,7 @@ async function RoomContent({ params }: { params: Promise<{ id: string }> }) {
       .limit(1);
 
     if (room) {
+      canonicalRoomId = room.id;
       roomName = room.name;
       const reqHeaders = await headers();
       const session = await auth.api.getSession({ headers: reqHeaders }).catch(() => null);
@@ -38,7 +40,7 @@ async function RoomContent({ params }: { params: Promise<{ id: string }> }) {
 
   return (
     <WatchPartyRoom
-      roomId={id}
+      roomId={canonicalRoomId}
       initialRoomName={roomName}
       userRole={userRole}
     />

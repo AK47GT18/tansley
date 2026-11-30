@@ -13,6 +13,7 @@ import {
   IoCheckmark,
   IoLogInOutline,
   IoEnterOutline,
+  IoTrash,
 } from 'react-icons/io5';
 import { useSession } from '@/lib/auth/client';
 
@@ -41,6 +42,7 @@ export default function RoomsHub() {
 
   const [joinCode, setJoinCode] = useState('');
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
+  const [deletingRoom, setDeletingRoom] = useState<string | null>(null);
 
   useEffect(() => {
     fetch('/api/v1/rooms')
@@ -99,6 +101,18 @@ export default function RoomsHub() {
     navigator.clipboard.writeText(url).catch(() => {});
     setCopiedSlug(slug);
     setTimeout(() => setCopiedSlug(null), 2000);
+  };
+
+  const handleDeleteRoom = async (roomId: string) => {
+    if (!confirm('Delete this room? This cannot be undone.')) return;
+    setDeletingRoom(roomId);
+    try {
+      const res = await fetch(`/api/v1/rooms/${roomId}`, { method: 'DELETE' });
+      if (res.ok) {
+        setMyRooms((prev) => prev.filter((r) => r.room.id !== roomId));
+      }
+    } catch {}
+    setDeletingRoom(null);
   };
 
   return (
@@ -364,6 +378,18 @@ export default function RoomsHub() {
                       {copiedSlug === room.slug ? <IoCheckmark size={14} className="text-[#e50914]" /> : <IoCopyOutline size={14} />}
                       <span>{copiedSlug === room.slug ? 'Copied' : 'Invite'}</span>
                     </button>
+                    {role === 'host' && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteRoom(room.id)}
+                        disabled={deletingRoom === room.id}
+                        title="Delete room"
+                        className="py-2 px-3 rounded-xl bg-black hover:bg-red-950 text-white border border-red-500/40 hover:border-red-500 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 transition-colors"
+                      >
+                        <IoTrash size={14} className="text-[#e50914]" />
+                        <span>{deletingRoom === room.id ? '…' : 'Delete'}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
