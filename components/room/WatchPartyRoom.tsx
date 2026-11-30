@@ -536,6 +536,7 @@ export default function WatchPartyRoom({
         senderId: clientIdRef.current,
         mode: overrides?.mode ?? playbackMode,
         youtubeVideoId: overrides?.ytId ?? youtubeVideoId,
+        b2VideoUrl,
         b2VideoTitle,
         isPlaying: overrides?.isPlaying ?? isPlaying,
         position: overrides?.position ?? currentTime,
@@ -558,6 +559,7 @@ export default function WatchPartyRoom({
         body: JSON.stringify({
           mode: payload.mode,
           youtubeVideoId: payload.youtubeVideoId,
+          b2VideoUrl: payload.b2VideoUrl,
           b2VideoTitle: payload.b2VideoTitle,
           isPlaying: payload.isPlaying,
           position: payload.position,
@@ -566,13 +568,13 @@ export default function WatchPartyRoom({
         }),
       }).catch(() => {});
     },
-    [playbackMode, youtubeVideoId, b2VideoTitle, isPlaying, currentTime, playbackRate, roomId],
+    [playbackMode, youtubeVideoId, b2VideoUrl, b2VideoTitle, isPlaying, currentTime, playbackRate, roomId],
   );
 
   // Apply remote/server sync state if local player drifted > 2.5s or play/pause/source differs
   const applyRemoteSync = useCallback(
     (
-      sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string },
+      sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; b2VideoUrl?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string },
       serverNow?: number,
       allowHostRestore = false,
     ) => {
@@ -587,6 +589,11 @@ export default function WatchPartyRoom({
       const targetPos = Math.max(0, sync.position + elapsedSec);
 
       if (sync.mode !== playbackMode) setPlaybackMode(sync.mode);
+
+      // Sync B2 video URL to guests — this is the key step that lets guests see the host's uploaded video
+      if (sync.mode === 'modeB' && sync.b2VideoUrl && sync.b2VideoUrl !== b2VideoUrl) {
+        setB2VideoUrl(sync.b2VideoUrl);
+      }
       if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
         setYoutubeVideoId(sync.youtubeVideoId);
         setYoutubeUrl(`https://www.youtube.com/watch?v=${sync.youtubeVideoId}`);
@@ -755,7 +762,7 @@ export default function WatchPartyRoom({
         }, 2000);
       }
     },
-    [playbackMode, youtubeVideoId, currentTime, playbackRate, isPlaying],
+    [playbackMode, youtubeVideoId, b2VideoUrl, currentTime, playbackRate, isPlaying],
   );
 
   const applyRemoteSyncRef = useRef(applyRemoteSync);
@@ -930,6 +937,7 @@ export default function WatchPartyRoom({
               {
                 mode: msg.mode,
                 youtubeVideoId: msg.youtubeVideoId,
+                b2VideoUrl: msg.b2VideoUrl,
                 isPlaying: msg.isPlaying,
                 position: msg.position,
                 rate: msg.rate,
@@ -1766,7 +1774,7 @@ export default function WatchPartyRoom({
               ? 'fixed inset-0 z-40 w-full h-full'
               : theaterMode
                 ? 'w-full flex-1 h-full lg:flex-1'
-                : 'w-full aspect-video max-h-[40dvh] sm:max-h-[46dvh] lg:aspect-auto lg:max-h-none lg:h-full lg:flex-1'
+                : 'w-full aspect-video max-h-[55dvh] sm:max-h-[62dvh] lg:aspect-auto lg:max-h-none lg:h-full lg:flex-1'
           } ${isPlaying && !controlsVisible ? 'cursor-none' : ''}`}
         >
           {/* Quick Floating Actions in Mobile Landscape */}
@@ -1922,7 +1930,7 @@ export default function WatchPartyRoom({
               <div className="w-full h-full relative flex items-center justify-center overflow-hidden">
                 <video
                   ref={videoRef}
-                  className={`w-full h-full transition-all duration-300 ${zoomed ? 'object-cover scale-110' : 'object-contain'}`}
+                  className={`w-full h-full transition-all duration-300 ${zoomed ? 'object-cover scale-110' : 'object-cover'}`}
                   src={b2VideoUrl}
                   muted={isMuted}
                   onPlay={() => setIsPlaying(true)}

@@ -7,6 +7,7 @@ import { eq, or } from 'drizzle-orm';
 const SyncPayloadSchema = z.object({
   mode: z.enum(['modeA', 'modeB', 'modeC']),
   youtubeVideoId: z.string().max(32).optional(),
+  b2VideoUrl: z.string().url().max(2048).optional(),
   b2VideoTitle: z.string().max(255).optional(),
   isPlaying: z.boolean(),
   position: z.number().min(0).max(86400),
@@ -17,6 +18,7 @@ const SyncPayloadSchema = z.object({
 export interface RoomSyncRecord {
   mode: 'modeA' | 'modeB' | 'modeC';
   youtubeVideoId?: string;
+  b2VideoUrl?: string;
   b2VideoTitle?: string;
   isPlaying: boolean;
   position: number;
