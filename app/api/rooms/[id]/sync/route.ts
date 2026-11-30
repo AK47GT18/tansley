@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import { rooms } from '@/lib/db/schema';
-import { eq } from 'drizzle-orm';
+import { eq, or } from 'drizzle-orm';
 
 const SyncPayloadSchema = z.object({
   mode: z.enum(['modeA', 'modeB', 'modeC']),
@@ -42,7 +42,7 @@ export async function GET(
     const [room] = await db
       .select({ settings: rooms.settings })
       .from(rooms)
-      .where(eq(rooms.id, roomId))
+      .where(or(eq(rooms.id, roomId), eq(rooms.slug, roomId)))
       .limit(1);
 
     const settings = (room?.settings ?? {}) as Record<string, unknown>;
@@ -79,7 +79,7 @@ export async function POST(
     const [existing] = await db
       .select({ id: rooms.id, settings: rooms.settings })
       .from(rooms)
-      .where(eq(rooms.id, roomId))
+      .where(or(eq(rooms.id, roomId), eq(rooms.slug, roomId)))
       .limit(1);
 
     if (existing) {
@@ -90,7 +90,7 @@ export async function POST(
       await db
         .update(rooms)
         .set({ settings: nextSettings, updatedAt: new Date() })
-        .where(eq(rooms.id, roomId));
+        .where(eq(rooms.id, existing.id));
     }
   } catch {
     // In-memory sync still succeeds for demo/ephemeral rooms

@@ -52,6 +52,19 @@ export async function getDownloadUrl(key: string, expiresIn = 900) {
   return getSignedUrl(s3, command, { expiresIn });
 }
 
+/** Upload an object directly from the server (fallback when bucket CORS is not set) */
+export async function uploadObject(key: string, body: Buffer | Uint8Array, contentType: string) {
+  const s3 = getS3Client();
+  await s3.send(
+    new PutObjectCommand({
+      Bucket: getBucket(),
+      Key: key,
+      Body: body,
+      ContentType: contentType,
+    }),
+  );
+}
+
 /** Delete an object from storage */
 export async function deleteObject(key: string) {
   const s3 = getS3Client();

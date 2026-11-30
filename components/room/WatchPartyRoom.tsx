@@ -298,7 +298,8 @@ export default function WatchPartyRoom({
   const lastSeekAtRef = useRef(0);           // ms timestamp of last hard seek — cooldown guard
   const isCorrectionPendingRef = useRef(false); // blocks re-entry while a rate or seek correction is active
   const nominalRateRef = useRef(1);          // the host-intended playback rate before we applied a correction
-  const triggerReactionRef = useRef<((reaction: ReactionMeta, event?: React.MouseEvent<HTMLButtonElement>) => void) | null>(null);
+  const hasRestoredInitialSyncRef = useRef(false); // allows host to restore saved session once on reload
+  const triggerReactionRef = useRef<((reaction: ReactionMeta, event?: React.MouseEvent<HTMLButtonElement>, fromRemote?: boolean) => void) | null>(null);
   const youtubeVideoIdRef = useRef(youtubeVideoId);
   youtubeVideoIdRef.current = youtubeVideoId;
 
@@ -569,12 +570,16 @@ export default function WatchPartyRoom({
 
   // Apply remote/server sync state if local player drifted > 2.5s or play/pause/source differs
   const applyRemoteSync = useCallback(
-    (sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string }, serverNow?: number) => {
+    (
+      sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string },
+      serverNow?: number,
+      allowHostRestore = false,
+    ) => {
       if (sync.senderId && sync.senderId === clientIdRef.current) return;
-      // Host is the playback authority: never allow peer broadcast or poll snapshots to overwrite host
-      if (userRole === 'host') return;
+      // Host is the playback authority: only allow restoring saved session on initial page load/reload
+      if (userRole === 'host' && !allowHostRestore) return;
       // Do not overwrite recent local user actions (play/pause/seek/URL load) with stale poll snapshots
-      if (Date.now() - lastLocalActionAtRef.current < 4500) return;
+      if (!allowHostRestore && Date.now() - lastLocalActionAtRef.current < 4500) return;
 
       const nowRef = serverNow ?? Date.now();
       const elapsedSec = sync.isPlaying ? Math.max(0, (nowRef - sync.updatedAt) / 1000) * sync.rate : 0;
@@ -583,6 +588,7 @@ export default function WatchPartyRoom({
       if (sync.mode !== playbackMode) setPlaybackMode(sync.mode);
       if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
         setYoutubeVideoId(sync.youtubeVideoId);
+        setYoutubeUrl(`https://www.youtube.com/watch?v=${sync.youtubeVideoId}`);
         if (ytPlayerRef.current) {
           isApplyingRemoteRef.current = true;
           if (sync.isPlaying) {
@@ -768,7 +774,9 @@ export default function WatchPartyRoom({
       if (!res.ok) return;
       const data = await res.json();
       if (data?.sync) {
-        applyRemoteSyncRef.current(data.sync, data.serverNow);
+        const allowHostRestore = !hasRestoredInitialSyncRef.current;
+        hasRestoredInitialSyncRef.current = true;
+        applyRemoteSyncRef.current(data.sync, data.serverNow, allowHostRestore);
       }
     } catch {}
   }, [roomId]);
@@ -946,7 +954,7 @@ export default function WatchPartyRoom({
           } else if (msg?.type === 'REACTION' && msg.reactionId) {
             const match = REACTION_LIST.find((r) => r.id === msg.reactionId);
             if (match) {
-              triggerReactionRef.current?.(match);
+              triggerReactionRef.current?.(match, undefined, true);
             }
           } else if (msg?.type === 'HOST_MUTE_PARTICIPANT' && msg.targetIdentity) {
             if (lkRoomRef.current?.localParticipant.identity === msg.targetIdentity) {
@@ -1301,7 +1309,7 @@ export default function WatchPartyRoom({
   }, [togglePlay, seekTo, currentTime, toggleMute, toggleFullscreen]);
 
   // Real Animated Emoji Burst via canvas-confetti + Framer Motion Twemoji bubbles
-  const triggerReaction = useCallback((reaction: ReactionMeta, event?: React.MouseEvent<HTMLButtonElement>) => {
+  const triggerReaction = useCallback((reaction: ReactionMeta, event?: React.MouseEvent<HTMLButtonElement>, fromRemote = false) => {
     reactionSeqRef.current += 1;
     const id = reactionSeqRef.current;
     const left = 15 + ((id * 19) % 70);
@@ -1331,8 +1339,8 @@ export default function WatchPartyRoom({
       });
     } catch {}
 
-    // Broadcast reaction to room participants via LiveKit
-    if (lkRoomRef.current && lkRoomRef.current.state === 'connected') {
+    // Broadcast reaction to room participants via LiveKit (only if triggered locally — prevents infinite ping-pong!)
+    if (!fromRemote && lkRoomRef.current && lkRoomRef.current.state === 'connected') {
       try {
         const payload = { type: 'REACTION', reactionId: reaction.id };
         const encoded = new TextEncoder().encode(JSON.stringify(payload));
@@ -1346,7 +1354,13 @@ export default function WatchPartyRoom({
   // Mode C: Real Browser Screen Capture
   const stopScreenShare = useCallback(() => {
     if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      const tracks = screenStreamRef.current.getTracks();
+      if (lkRoomRef.current?.state === 'connected') {
+        tracks.forEach((t) => {
+          try { lkRoomRef.current?.localParticipant.unpublishTrack(t); } catch {}
+        });
+      }
+      tracks.forEach((t) => t.stop());
       screenStreamRef.current = null;
     }
     if (screenVideoRef.current) {
@@ -1358,6 +1372,25 @@ export default function WatchPartyRoom({
   const startScreenShare = useCallback(async () => {
     setScreenError(null);
     setPlaybackMode('modeC');
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setScreenError('Screen sharing requires a secure HTTPS connection (or localhost).');
+      setScreenSharing(false);
+      return;
+    }
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getDisplayMedia !== 'function'
+    ) {
+      setScreenError(
+        'Screen sharing is not supported on this mobile/browser engine (browsers on iOS/Android do not expose screen capture to web pages). Use a desktop browser to pick any open window/tab, or use YouTube / Local Video mode.',
+      );
+      setScreenSharing(false);
+      return;
+    }
+
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: 30 },
@@ -1365,6 +1398,22 @@ export default function WatchPartyRoom({
       });
       screenStreamRef.current = stream;
       setScreenSharing(true);
+
+      // Publish selected screen/window/tab to LiveKit so room participants can see & hear it
+      if (lkRoomRef.current?.state === 'connected') {
+        const videoTrack = stream.getVideoTracks()[0];
+        const audioTrack = stream.getAudioTracks()[0];
+        if (videoTrack) {
+          lkRoomRef.current.localParticipant
+            .publishTrack(videoTrack, { source: Track.Source.ScreenShare })
+            .catch(() => {});
+        }
+        if (audioTrack) {
+          lkRoomRef.current.localParticipant
+            .publishTrack(audioTrack, { source: Track.Source.ScreenShareAudio })
+            .catch(() => {});
+        }
+      }
 
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         stopScreenShare();
@@ -1425,21 +1474,40 @@ export default function WatchPartyRoom({
         return;
       }
 
-      const { assetId, uploadUrl, playbackUrl } = await res.json();
+      const { assetId, uploadUrl, playbackUrl, storageKey } = await res.json();
 
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('PUT', uploadUrl);
-        xhr.setRequestHeader('Content-Type', contentType);
-        xhr.upload.onprogress = (ev) => {
-          if (ev.lengthComputable) {
-            setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
+      let uploadedViaB2 = false;
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('PUT', uploadUrl);
+          xhr.setRequestHeader('Content-Type', contentType);
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) {
+              setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
+            }
+          };
+          xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`B2 status ${xhr.status}`)));
+          xhr.onerror = () => reject(new Error('B2 CORS/network error'));
+          xhr.send(file);
+        });
+        uploadedViaB2 = true;
+      } catch {
+        // Fallback: server-side proxy upload when B2 CORS is not enabled on the bucket (for files <= 4.5 MB)
+        if (storageKey && file.size <= 4.5 * 1024 * 1024) {
+          const proxyRes = await fetch(
+            `/api/media/upload?key=${encodeURIComponent(storageKey)}&type=${encodeURIComponent(contentType)}`,
+            { method: 'PUT', body: file },
+          );
+          if (proxyRes.ok) {
+            uploadedViaB2 = true;
           }
-        };
-        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`B2 status ${xhr.status}`)));
-        xhr.onerror = () => reject(new Error('B2 CORS/network error'));
-        xhr.send(file);
-      });
+        }
+      }
+
+      if (!uploadedViaB2) {
+        throw new Error('B2 direct PUT blocked by bucket CORS and file exceeds 4.5 MB server proxy limit');
+      }
 
       const title = file.name.replace(/\.[^/.]+$/, '');
       setB2VideoUrl(playbackUrl);

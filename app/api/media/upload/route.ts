@@ -1,5 +1,5 @@
 import { auth } from '@/lib/auth';
-import { getDownloadUrl, getUploadUrl, mediaStorageKey } from '@/lib/storage/b2';
+import { getDownloadUrl, getUploadUrl, mediaStorageKey, uploadObject } from '@/lib/storage/b2';
 import { db } from '@/lib/db';
 import { mediaAssets } from '@/lib/db/schema';
 import { desc, eq } from 'drizzle-orm';
@@ -82,4 +82,30 @@ export async function POST(req: NextRequest) {
   const playbackUrl = await getDownloadUrl(storageKey, 7200);
 
   return NextResponse.json({ assetId, uploadUrl, playbackUrl, storageKey });
+}
+
+/** Server-proxied PUT fallback when B2 bucket CORS is not configured for direct browser PUT */
+export async function PUT(req: NextRequest) {
+  const session = await auth.api.getSession({ headers: req.headers });
+  if (!session) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const key = req.nextUrl.searchParams.get('key');
+  const contentType = req.nextUrl.searchParams.get('type') || 'video/mp4';
+
+  if (!key || !key.startsWith(`media/${session.user.id}/`)) {
+    return NextResponse.json({ error: 'Invalid storage key' }, { status: 403 });
+  }
+  if (!ALLOWED_MIME_TYPES.includes(contentType)) {
+    return NextResponse.json({ error: 'Unsupported file type' }, { status: 400 });
+  }
+
+  const arrayBuffer = await req.arrayBuffer();
+  if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > 50 * 1024 * 1024) {
+    return NextResponse.json({ error: 'File too large for server proxy upload' }, { status: 413 });
+  }
+
+  await uploadObject(key, new Uint8Array(arrayBuffer), contentType);
+  return NextResponse.json({ ok: true });
 }
