@@ -256,6 +256,7 @@ export default function WatchPartyRoom({
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [savedAssets, setSavedAssets] = useState<B2AssetItem[]>([]);
+  const [deletingAsset, setDeletingAsset] = useState<string | null>(null);
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [seriesTitle, setSeriesTitle] = useState('Watch Queue');
   const [currentEpisodeId, setCurrentEpisodeId] = useState<string | null>(null);
@@ -1524,6 +1525,20 @@ export default function WatchPartyRoom({
       setUploadProgress(null);
       setUploadStatus('Streaming locally (B2 CORS not enabled for direct browser PUT).');
     }
+  };
+
+  const handleDeleteAsset = async (assetId: string) => {
+    if (!confirm('Delete this video? It will be permanently removed from B2.')) return;
+    setDeletingAsset(assetId);
+    try {
+      const res = await fetch(`/api/media/upload?id=${encodeURIComponent(assetId)}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSavedAssets((prev) => prev.filter((a) => a.id !== assetId));
+      }
+    } catch {
+      // silent — user can retry
+    }
+    setDeletingAsset(null);
   };
 
   const handleCopyLink = () => {
@@ -2998,19 +3013,29 @@ export default function WatchPartyRoom({
                     {savedAssets.length > 0 && (
                       <div className="space-y-1.5">
                         <span className="text-[11px] font-extrabold uppercase text-zinc-600">Your B2 Movies</span>
-                        {savedAssets.slice(0, 3).map((asset) => (
-                          <button
-                            key={asset.id}
-                            type="button"
-                            onClick={() => {
-                              setB2VideoUrl(asset.playbackUrl);
-                              setB2VideoTitle(asset.title);
-                              setPlaybackMode('modeB');
-                            }}
-                            className="w-full px-3 py-2 rounded-xl border border-black bg-white hover:bg-black hover:text-white text-left text-xs font-bold truncate transition-colors cursor-pointer"
-                          >
-                            ▶ {asset.title}
-                          </button>
+                        {savedAssets.slice(0, 6).map((asset) => (
+                          <div key={asset.id} className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setB2VideoUrl(asset.playbackUrl);
+                                setB2VideoTitle(asset.title);
+                                setPlaybackMode('modeB');
+                              }}
+                              className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-black bg-white hover:bg-black hover:text-white text-left text-xs font-bold truncate transition-colors cursor-pointer"
+                            >
+                              ▶ {asset.title}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteAsset(asset.id)}
+                              disabled={deletingAsset === asset.id}
+                              className="p-2 rounded-xl border border-red-500/40 hover:bg-red-950 text-[#e50914] hover:text-white transition-colors cursor-pointer disabled:opacity-40 shrink-0"
+                              title="Delete video"
+                            >
+                              <IoTrash size={13} />
+                            </button>
+                          </div>
                         ))}
                       </div>
                     )}

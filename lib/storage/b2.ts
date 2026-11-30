@@ -3,6 +3,7 @@ import {
   PutObjectCommand,
   GetObjectCommand,
   DeleteObjectCommand,
+  PutBucketCorsCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
@@ -69,6 +70,31 @@ export async function uploadObject(key: string, body: Buffer | Uint8Array, conte
 export async function deleteObject(key: string) {
   const s3 = getS3Client();
   await s3.send(new DeleteObjectCommand({ Bucket: getBucket(), Key: key }));
+}
+
+/**
+ * Set permissive CORS on the B2 bucket so browsers can PUT presigned URLs directly.
+ * Safe to call repeatedly — idempotent. Call once per server cold-start from the
+ * upload route handler (guarded by a module-level flag).
+ */
+export async function ensureBucketCors(allowedOrigin = '*') {
+  const s3 = getS3Client();
+  await s3.send(
+    new PutBucketCorsCommand({
+      Bucket: getBucket(),
+      CORSConfiguration: {
+        CORSRules: [
+          {
+            AllowedMethods: ['PUT', 'GET', 'HEAD', 'DELETE'],
+            AllowedOrigins: [allowedOrigin],
+            AllowedHeaders: ['*'],
+            ExposeHeaders: ['ETag'],
+            MaxAgeSeconds: 86400,
+          },
+        ],
+      },
+    }),
+  );
 }
 
 /** Build a deterministic storage key for a media upload */
