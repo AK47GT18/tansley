@@ -129,8 +129,8 @@ interface YTPlayerInstance {
   getCurrentTime: () => number;
   getDuration: () => number;
   getPlayerState: () => number;
-  loadVideoById: (videoId: string) => void;
-  cueVideoById?: (videoId: string) => void;
+  loadVideoById: (args: string | { videoId: string; startSeconds?: number }) => void;
+  cueVideoById?: (args: string | { videoId: string; startSeconds?: number }) => void;
   destroy: () => void;
 }
 
@@ -149,9 +149,12 @@ declare global {
         },
       ) => YTPlayerInstance;
       PlayerState?: {
+        UNSTARTED: number;
+        ENDED: number;
         PLAYING: number;
         PAUSED: number;
-        ENDED: number;
+        BUFFERING: number;
+        CUED: number;
       };
     };
     onYouTubeIframeAPIReady?: () => void;
@@ -266,6 +269,8 @@ export default function WatchPartyRoom({
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
   const [mobileLandscape, setMobileLandscape] = useState(false);
+  const [isDeviceLandscape, setIsDeviceLandscape] = useState(false);
+  const [landscapeDrawerOpen, setLandscapeDrawerOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [activeMenu, setActiveMenu] = useState<'speed' | 'quality' | 'subtitles' | null>(null);
@@ -284,9 +289,31 @@ export default function WatchPartyRoom({
   const clientIdRef = useRef(`client-${Math.random().toString(36).slice(2, 9)}`);
   const lastLocalActionAtRef = useRef(0);
   const isApplyingRemoteRef = useRef(false);
+  const isUserInitiatedActionRef = useRef(false);
+  const [requiresUserGestureToPlay, setRequiresUserGestureToPlay] = useState(false);
   const pendingRemoteSyncRef = useRef<{ position: number; isPlaying: boolean; rate: number } | null>(null);
   const youtubeVideoIdRef = useRef(youtubeVideoId);
   youtubeVideoIdRef.current = youtubeVideoId;
+
+  // Auto-detect mobile device orientation
+  useEffect(() => {
+    const handleOrientation = () => {
+      const isLandscape =
+        typeof window !== 'undefined' &&
+        window.innerWidth > window.innerHeight &&
+        window.innerHeight < 600;
+      setIsDeviceLandscape(isLandscape);
+    };
+    handleOrientation();
+    window.addEventListener('resize', handleOrientation);
+    window.addEventListener('orientationchange', handleOrientation);
+    return () => {
+      window.removeEventListener('resize', handleOrientation);
+      window.removeEventListener('orientationchange', handleOrientation);
+    };
+  }, []);
+
+  const isMobileLandscapeActive = isDeviceLandscape || mobileLandscape;
   const [lkConnected, setLkConnected] = useState(false);
   const [lkStatus, setLkStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
   const [isOnline, setIsOnline] = useState(true);
@@ -364,10 +391,16 @@ export default function WatchPartyRoom({
               e.target.seekTo(pending.position, true);
               setCurrentTime(pending.position);
               if (pending.isPlaying) {
-                e.target.playVideo();
-                setIsPlaying(true);
+                try {
+                  e.target.playVideo();
+                  setIsPlaying(true);
+                } catch {
+                  setRequiresUserGestureToPlay(true);
+                }
               }
-              setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
+              setTimeout(() => {
+                isApplyingRemoteRef.current = false;
+              }, 2500);
             }
           },
           onStateChange: (e) => {
@@ -375,18 +408,31 @@ export default function WatchPartyRoom({
             const YTState = window.YT?.PlayerState;
             if (YTState && e.data === YTState.PLAYING) {
               setIsPlaying(true);
+              setRequiresUserGestureToPlay(false);
               const d = e.target.getDuration();
               if (d > 0) setDuration(d);
-              if (!isApplyingRemoteRef.current) {
+              // CRITICAL: Only broadcast if this was an explicit user interaction (e.g. clicked play/scrubber)
+              // and NOT a side-effect of applying remote sync or background buffering!
+              if (isUserInitiatedActionRef.current && !isApplyingRemoteRef.current) {
+                isUserInitiatedActionRef.current = false;
                 lastLocalActionAtRef.current = Date.now();
                 broadcastSyncRef.current({ isPlaying: true, position: e.target.getCurrentTime() || 0 });
               }
             } else if (YTState && (e.data === YTState.PAUSED || e.data === YTState.ENDED)) {
-              setIsPlaying(false);
-              if (!isApplyingRemoteRef.current && e.data === YTState.PAUSED) {
-                lastLocalActionAtRef.current = Date.now();
-                broadcastSyncRef.current({ isPlaying: false, position: e.target.getCurrentTime() || 0 });
+              if (!isApplyingRemoteRef.current) {
+                setIsPlaying(false);
+                if (isUserInitiatedActionRef.current && e.data === YTState.PAUSED) {
+                  isUserInitiatedActionRef.current = false;
+                  lastLocalActionAtRef.current = Date.now();
+                  broadcastSyncRef.current({ isPlaying: false, position: e.target.getCurrentTime() || 0 });
+                }
               }
+            } else if (YTState && e.data === YTState.BUFFERING) {
+              // During buffering, protect state from broadcasting back or evaluating false drift
+              isApplyingRemoteRef.current = true;
+              setTimeout(() => {
+                isApplyingRemoteRef.current = false;
+              }, 2000);
             }
           },
         },
@@ -517,7 +563,7 @@ export default function WatchPartyRoom({
     [playbackMode, youtubeVideoId, b2VideoTitle, isPlaying, currentTime, playbackRate, roomId],
   );
 
-  // Apply remote/server sync state if local player drifted > 1.5s or play/pause/source differs
+  // Apply remote/server sync state if local player drifted > 2.5s or play/pause/source differs
   const applyRemoteSync = useCallback(
     (sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string }, serverNow?: number) => {
       if (sync.senderId && sync.senderId === clientIdRef.current) return;
@@ -526,16 +572,26 @@ export default function WatchPartyRoom({
 
       const nowRef = serverNow ?? Date.now();
       const elapsedSec = sync.isPlaying ? Math.max(0, (nowRef - sync.updatedAt) / 1000) * sync.rate : 0;
-      const targetPos = sync.position + elapsedSec;
+      const targetPos = Math.max(0, sync.position + elapsedSec);
 
       if (sync.mode !== playbackMode) setPlaybackMode(sync.mode);
       if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
         setYoutubeVideoId(sync.youtubeVideoId);
         if (ytPlayerRef.current) {
           isApplyingRemoteRef.current = true;
-          if (sync.isPlaying) ytPlayerRef.current.loadVideoById(sync.youtubeVideoId);
-          else if (ytPlayerRef.current.cueVideoById) ytPlayerRef.current.cueVideoById(sync.youtubeVideoId);
-          setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
+          if (sync.isPlaying) {
+            ytPlayerRef.current.loadVideoById({ videoId: sync.youtubeVideoId, startSeconds: targetPos });
+          } else {
+            if (ytPlayerRef.current.cueVideoById) {
+              ytPlayerRef.current.cueVideoById({ videoId: sync.youtubeVideoId, startSeconds: targetPos });
+            } else {
+              ytPlayerRef.current.loadVideoById({ videoId: sync.youtubeVideoId, startSeconds: targetPos });
+              ytPlayerRef.current.pauseVideo();
+            }
+          }
+          setTimeout(() => {
+            isApplyingRemoteRef.current = false;
+          }, 2500);
         } else {
           pendingRemoteSyncRef.current = {
             position: targetPos,
@@ -561,7 +617,7 @@ export default function WatchPartyRoom({
             : currentTime;
 
       const drift = Math.abs((Number.isNaN(livePos) ? currentTime : livePos) - targetPos);
-      if (drift > 2.0) {
+      if (drift > 2.5) {
         isApplyingRemoteRef.current = true;
         setCurrentTime(targetPos);
         if (sync.mode === 'modeA' && ytPlayerRef.current) {
@@ -572,7 +628,9 @@ export default function WatchPartyRoom({
         }
         setSyncNotice(`Synced to ${formatTime(targetPos)}`);
         setTimeout(() => setSyncNotice(null), 2500);
-        setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
+        setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 2000);
       }
 
       if (sync.rate !== playbackRate) {
@@ -589,14 +647,30 @@ export default function WatchPartyRoom({
         isApplyingRemoteRef.current = true;
         setIsPlaying(sync.isPlaying);
         if (sync.mode === 'modeA' && ytPlayerRef.current) {
-          if (sync.isPlaying) ytPlayerRef.current.playVideo();
-          else ytPlayerRef.current.pauseVideo();
+          if (sync.isPlaying) {
+            try {
+              ytPlayerRef.current.playVideo();
+            } catch {
+              setRequiresUserGestureToPlay(true);
+            }
+          } else {
+            try {
+              ytPlayerRef.current.pauseVideo();
+            } catch {}
+          }
         }
         if (sync.mode === 'modeB' && videoRef.current) {
-          if (sync.isPlaying) videoRef.current.play().catch(() => {});
-          else videoRef.current.pause();
+          if (sync.isPlaying) {
+            videoRef.current.play().catch(() => {
+              setRequiresUserGestureToPlay(true);
+            });
+          } else {
+            videoRef.current.pause();
+          }
         }
-        setTimeout(() => { isApplyingRemoteRef.current = false; }, 600);
+        setTimeout(() => {
+          isApplyingRemoteRef.current = false;
+        }, 2000);
       }
     },
     [playbackMode, youtubeVideoId, currentTime, playbackRate, isPlaying],
@@ -814,7 +888,9 @@ export default function WatchPartyRoom({
 
   // Unified Playback Actions (YouTube + B2 Video) + Sync Broadcast
   const togglePlay = useCallback(() => {
+    isUserInitiatedActionRef.current = true;
     lastLocalActionAtRef.current = Date.now();
+    setRequiresUserGestureToPlay(false);
     if (playbackMode === 'modeA' && ytPlayerRef.current) {
       const livePos = ytPlayerRef.current.getCurrentTime() || currentTime;
       if (isPlaying) {
@@ -844,6 +920,7 @@ export default function WatchPartyRoom({
   }, [playbackMode, isPlaying, currentTime, broadcastSync]);
 
   const seekTo = useCallback((targetSecs: number) => {
+    isUserInitiatedActionRef.current = true;
     lastLocalActionAtRef.current = Date.now();
     const clamped = Math.max(0, Math.min(duration || 120, targetSecs));
     setCurrentTime(clamped);
@@ -998,15 +1075,36 @@ export default function WatchPartyRoom({
   const toggleMobileLandscape = useCallback(async () => {
     const next = !mobileLandscape;
     setMobileLandscape(next);
-    setTheaterMode(next);
-    try {
-      const orientation = screen.orientation as { lock?: (o: string) => Promise<void>; unlock?: () => void };
-      if (next && orientation?.lock) {
-        await orientation.lock('landscape');
-      } else if (!next && orientation?.unlock) {
-        orientation.unlock();
-      }
-    } catch {}
+    if (next) {
+      setTheaterMode(true);
+      try {
+        if (!document.fullscreenElement && stageWrapperRef.current) {
+          await stageWrapperRef.current.requestFullscreen();
+          setIsFullscreen(true);
+        }
+      } catch {}
+      try {
+        const orientation = screen.orientation as { lock?: (o: string) => Promise<void>; unlock?: () => void };
+        if (orientation?.lock) {
+          await orientation.lock('landscape');
+        }
+      } catch {}
+    } else {
+      setTheaterMode(false);
+      setLandscapeDrawerOpen(false);
+      try {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen();
+          setIsFullscreen(false);
+        }
+      } catch {}
+      try {
+        const orientation = screen.orientation as { unlock?: () => void };
+        if (orientation?.unlock) {
+          orientation.unlock();
+        }
+      } catch {}
+    }
   }, [mobileLandscape]);
 
   // Keyboard shortcuts: Esc restores panels, Space play/pause, Arrows seek -10/+10, M mute, F fullscreen
@@ -1024,6 +1122,7 @@ export default function WatchPartyRoom({
       if (e.key === 'Escape') {
         setTheaterMode(false);
         setMobileLandscape(false);
+        setLandscapeDrawerOpen(false);
         setActiveMenu(null);
       } else if (e.key === ' ') {
         e.preventDefault();
@@ -1227,16 +1326,18 @@ export default function WatchPartyRoom({
     const match = youtubeUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
     if (match && match[1]) {
       const nextId = match[1];
+      isUserInitiatedActionRef.current = true;
       lastLocalActionAtRef.current = Date.now();
+      setRequiresUserGestureToPlay(false);
       setYoutubeVideoId(nextId);
       setPlaybackMode('modeA');
       setCurrentTime(0);
       setIsPlaying(false);
       if (ytPlayerRef.current) {
         if (ytPlayerRef.current.cueVideoById) {
-          ytPlayerRef.current.cueVideoById(nextId);
+          ytPlayerRef.current.cueVideoById({ videoId: nextId, startSeconds: 0 });
         } else {
-          ytPlayerRef.current.loadVideoById(nextId);
+          ytPlayerRef.current.loadVideoById({ videoId: nextId, startSeconds: 0 });
           ytPlayerRef.current.pauseVideo();
         }
       }
@@ -1256,9 +1357,9 @@ export default function WatchPartyRoom({
       ref={stageWrapperRef}
       className="w-screen h-dvh overflow-hidden flex flex-col bg-[#0a0a0a] text-white selection:bg-[#e50914] selection:text-white"
     >
-      {/* ── HEADER BAR (Hidden in Theater Mode, restored with Esc) ── */}
+      {/* ── HEADER BAR (Hidden in Theater Mode or Mobile Landscape, restored with Esc) ── */}
       <AnimatePresence>
-        {!theaterMode && (
+        {!theaterMode && !isMobileLandscapeActive && (
           <motion.header
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 56, opacity: 1 }}
@@ -1381,13 +1482,34 @@ export default function WatchPartyRoom({
             if (isPlaying && activeMenu === null) setControlsVisible(false);
           }}
           className={`bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
-            mobileLandscape
-              ? 'fixed inset-0 z-50 w-dvh h-dvw origin-top-left rotate-90 translate-x-full'
+            isMobileLandscapeActive
+              ? 'fixed inset-0 z-40 w-full h-full'
               : theaterMode
                 ? 'w-full flex-1 h-full lg:flex-1'
                 : 'w-full aspect-video max-h-[40dvh] sm:max-h-[46dvh] lg:aspect-auto lg:max-h-none lg:h-full lg:flex-1'
           } ${isPlaying && !controlsVisible ? 'cursor-none' : ''}`}
         >
+          {/* Quick Floating Actions in Mobile Landscape */}
+          {isMobileLandscapeActive && (
+            <div className="absolute top-3 right-3 z-30 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setLandscapeDrawerOpen((v) => !v)}
+                className="px-3 py-1.5 rounded-full bg-black/85 hover:bg-black text-white border border-white/30 text-xs font-bold flex items-center gap-1.5 shadow-lg backdrop-blur-sm cursor-pointer"
+              >
+                <IoChatbubbles size={14} className="text-[#e50914]" />
+                <span>{landscapeDrawerOpen ? 'Close Chat' : 'Chat & Crew'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleMobileLandscape}
+                className="h-8 w-8 rounded-full bg-black/85 hover:bg-black text-white border border-white/30 flex items-center justify-center shadow-lg backdrop-blur-sm cursor-pointer"
+                title="Exit Landscape"
+              >
+                <IoPhonePortraitOutline size={16} />
+              </button>
+            </div>
+          )}
 
           {/* Mode Switcher Bar */}
           <div className="px-3 sm:px-5 py-2 bg-[#0a0a0a] border-b border-white/15 flex items-center justify-between gap-2 shrink-0">
@@ -1616,6 +1738,31 @@ export default function WatchPartyRoom({
                 </motion.div>
               ))}
             </div>
+
+            {/* Browser Autoplay Gesture Prompt Overlay */}
+            {requiresUserGestureToPlay && (
+              <div className="absolute inset-0 z-30 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center">
+                <div className="h-14 w-14 rounded-2xl bg-[#e50914] text-white flex items-center justify-center mb-3 shadow-[0_0_24px_rgba(229,9,20,0.6)] animate-pulse border-2 border-white">
+                  <IoPlay size={28} className="ml-1" />
+                </div>
+                <h3 className="font-display text-xl font-bold text-white">
+                  Room Is Playing
+                </h3>
+                <p className="text-xs text-white/70 mt-1 mb-4 max-w-xs">
+                  Your browser requires a tap to start audio and sync up.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRequiresUserGestureToPlay(false);
+                    togglePlay();
+                  }}
+                  className="px-6 py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white font-display font-bold text-xs uppercase tracking-wider border-2 border-white shadow-[3px_3px_0px_#ffffff] cursor-pointer"
+                >
+                  Tap to Join &amp; Sync Playback
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Auto-Hiding Modern Netflix / YouTube Inspired Playback Control Bar */}
@@ -1971,11 +2118,11 @@ export default function WatchPartyRoom({
                   type="button"
                   onClick={toggleMobileLandscape}
                   className={`lg:hidden h-8 w-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
-                    mobileLandscape ? 'bg-[#e50914] text-white' : 'hover:bg-white/15 text-white'
+                    isMobileLandscapeActive ? 'bg-[#e50914] text-white' : 'hover:bg-white/15 text-white'
                   }`}
-                  title={mobileLandscape ? 'Exit Landscape' : 'Rotate to Landscape'}
+                  title={isMobileLandscapeActive ? 'Exit Landscape' : 'Rotate to Landscape'}
                 >
-                  {mobileLandscape ? <IoPhonePortraitOutline size={18} /> : <IoPhoneLandscapeOutline size={18} />}
+                  {isMobileLandscapeActive ? <IoPhonePortraitOutline size={18} /> : <IoPhoneLandscapeOutline size={18} />}
                 </button>
 
                 <button
@@ -1993,13 +2140,17 @@ export default function WatchPartyRoom({
 
         {/* ── RIGHT SIDEBAR (Collapsible for Theater Mode + Responsive on Mobile) ── */}
         <AnimatePresence>
-          {!theaterMode && (
+          {(!theaterMode || (isMobileLandscapeActive && landscapeDrawerOpen)) && (
             <motion.aside
-              initial={{ opacity: 0, x: 24 }}
+              initial={{ opacity: 0, x: isMobileLandscapeActive ? 320 : 24 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: 24 }}
+              exit={{ opacity: 0, x: isMobileLandscapeActive ? 320 : 24 }}
               transition={{ duration: 0.2 }}
-              className="flex-1 min-h-0 lg:flex-none lg:w-[375px] lg:h-full bg-halftone-cream text-black border-t-2 lg:border-t-0 lg:border-l-2 border-black flex flex-col shrink-0"
+              className={
+                isMobileLandscapeActive
+                  ? 'fixed top-0 right-0 bottom-0 z-50 w-80 max-w-[85vw] h-full bg-halftone-cream text-black border-l-2 border-black flex flex-col shadow-2xl'
+                  : 'flex-1 min-h-0 lg:flex-none lg:w-[375px] lg:h-full bg-halftone-cream text-black border-t-2 lg:border-t-0 lg:border-l-2 border-black flex flex-col shrink-0'
+              }
             >
               {/* Voice & Cam Bar */}
               <div className="px-4 py-2.5 border-b-2 border-black bg-[#0a0a0a] text-white flex items-center justify-between shrink-0">
@@ -2018,6 +2169,16 @@ export default function WatchPartyRoom({
                 </div>
 
                 <div className="flex items-center gap-1.5">
+                  {isMobileLandscapeActive && (
+                    <button
+                      type="button"
+                      onClick={() => setLandscapeDrawerOpen(false)}
+                      className="p-1.5 rounded-lg bg-white/20 hover:bg-white hover:text-black text-white text-xs font-bold mr-1 cursor-pointer"
+                      title="Close drawer"
+                    >
+                      <IoClose size={15} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={toggleMic}
