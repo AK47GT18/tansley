@@ -52,21 +52,43 @@ export function AnimatedEmojiArt({
   size?: number;
   floating?: boolean;
 }) {
+  const [imageError, setImageError] = React.useState(false);
+
   return (
-    <motion.img
-      src={reaction.twemojiUrl}
-      alt={reaction.label}
-      width={size}
-      height={size}
-      draggable={false}
-      className="select-none pointer-events-none object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
-      animate={
-        floating
-          ? { rotate: [-8, 8, -5, 0], scale: [0.9, 1.15, 1] }
-          : undefined
-      }
-      transition={floating ? { duration: 0.5, ease: 'easeOut' } : undefined}
-    />
+    <span
+      className="inline-flex items-center justify-center select-none shrink-0"
+      style={{ width: size, height: size, fontSize: `${Math.round(size * 0.85)}px`, lineHeight: 1 }}
+    >
+      {!imageError ? (
+        <motion.img
+          src={reaction.twemojiUrl}
+          alt={reaction.label}
+          width={size}
+          height={size}
+          draggable={false}
+          onError={() => setImageError(true)}
+          className="select-none pointer-events-none object-contain drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)]"
+          animate={
+            floating
+              ? { rotate: [-8, 8, -5, 0], scale: [0.9, 1.15, 1] }
+              : undefined
+          }
+          transition={floating ? { duration: 0.5, ease: 'easeOut' } : undefined}
+        />
+      ) : (
+        <motion.span
+          className="drop-shadow-[0_2px_4px_rgba(0,0,0,0.45)] select-none"
+          animate={
+            floating
+              ? { rotate: [-8, 8, -5, 0], scale: [0.9, 1.15, 1] }
+              : undefined
+          }
+          transition={floating ? { duration: 0.5, ease: 'easeOut' } : undefined}
+        >
+          {reaction.emoji}
+        </motion.span>
+      )}
+    </span>
   );
 }
 
