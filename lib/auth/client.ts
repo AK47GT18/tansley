@@ -1,7 +1,7 @@
 import { createAuthClient } from 'better-auth/react';
 
-export const authClient = createAuthClient({
-  baseURL: process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3000',
-});
+// No NEXT_PUBLIC_ here — better-auth/react infers baseURL from window.location.origin
+// in the browser, so this is safe on Vercel without exposing any env vars.
+export const authClient = createAuthClient();
 
 export const { signIn, signUp, signOut, useSession } = authClient;

@@ -31,7 +31,10 @@ export const auth = betterAuth({
   trustedOrigins: [
     'http://localhost:3000',
     'http://localhost:3001',
-    process.env.NEXT_PUBLIC_APP_URL ?? 'http://localhost:3001',
+    // APP_URL is server-only — not exposed to the browser bundle
+    process.env.APP_URL ?? 'http://localhost:3001',
+    // Also allow the Vercel deployment URL automatically
+    ...(process.env.VERCEL_URL ? [`https://${process.env.VERCEL_URL}`] : []),
   ],
 });
 
