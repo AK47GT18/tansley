@@ -126,22 +126,22 @@ export default function AuthFrame({ initialMode = 'login' }: { initialMode?: 'lo
         if (res.error) {
           setError(res.error.message || 'Signup failed. Please try again.');
         } else {
-          setSuccessMsg('Account created! Grabbing your popcorn...');
+          setSuccessMsg('Account created! Opening your rooms...');
           setTimeout(() => {
-            router.push('/');
+            router.push('/rooms');
             router.refresh();
-          }, 500);
+          }, 450);
         }
       } else {
         const res = await signIn.email({ email: email.trim(), password });
         if (res.error) {
           setError(res.error.message || 'Invalid credentials.');
         } else {
-          setSuccessMsg('Welcome back! Entering the party...');
+          setSuccessMsg('Welcome back! Opening rooms...');
           setTimeout(() => {
-            router.push('/');
+            router.push('/rooms');
             router.refresh();
-          }, 500);
+          }, 450);
         }
       }
     } catch (err: unknown) {
@@ -164,9 +164,9 @@ export default function AuthFrame({ initialMode = 'login' }: { initialMode?: 'lo
       } else {
         setSuccessMsg('Signed in as Demo Host!');
         setTimeout(() => {
-          router.push('/');
+          router.push('/rooms');
           router.refresh();
-        }, 500);
+        }, 450);
       }
     } catch {
       setError('Failed to connect to demo account.');
@@ -258,10 +258,10 @@ export default function AuthFrame({ initialMode = 'login' }: { initialMode?: 'lo
         </div>
       </div>
 
-      {/* ── RIGHT PANEL: Textured Warm Cream Halftone Form ── */}
-      <div className="flex-1 lg:h-full bg-halftone-cream overflow-y-auto flex flex-col justify-center px-4 sm:px-10 lg:px-16 py-6 sm:py-10 relative">
+      {/* ── RIGHT PANEL: Full-Screen Edge-to-Edge Form (No Card) ── */}
+      <div className="flex-1 lg:h-full bg-white overflow-y-auto flex flex-col justify-center px-5 sm:px-12 lg:px-16 xl:px-24 py-7 sm:py-10 relative">
 
-        <div className="w-full max-w-md mx-auto bg-white p-5 sm:p-8 rounded-3xl border-2 border-black shadow-[6px_6px_0px_#0a0a0a] sm:shadow-[8px_8px_0px_#0a0a0a]">
+        <div className="w-full max-w-md mx-auto">
           <div className="mb-5 sm:mb-6">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black text-white text-[11px] font-bold uppercase tracking-wider mb-2.5">
               <FiStar size={11} className="text-[#e50914] animate-twinkle" />

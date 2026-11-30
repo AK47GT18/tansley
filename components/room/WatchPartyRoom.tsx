@@ -128,6 +128,7 @@ interface YTPlayerInstance {
   getDuration: () => number;
   getPlayerState: () => number;
   loadVideoById: (videoId: string) => void;
+  cueVideoById?: (videoId: string) => void;
   destroy: () => void;
 }
 
@@ -273,6 +274,9 @@ export default function WatchPartyRoom({
   const remoteAudioContainerRef = useRef<HTMLDivElement>(null);
   const reactionSeqRef = useRef(0);
   const clientIdRef = useRef(`client-${Math.random().toString(36).slice(2, 9)}`);
+  const lastLocalActionAtRef = useRef(0);
+  const youtubeVideoIdRef = useRef(youtubeVideoId);
+  youtubeVideoIdRef.current = youtubeVideoId;
   const [lkConnected, setLkConnected] = useState(false);
   const [lkStatus, setLkStatus] = useState<'connecting' | 'connected' | 'offline'>('connecting');
   const [isOnline, setIsOnline] = useState(true);
@@ -326,7 +330,7 @@ export default function WatchPartyRoom({
         try { ytPlayerRef.current.destroy(); } catch {}
       }
       ytPlayerRef.current = new window.YT.Player(ytContainerRef.current, {
-        videoId: youtubeVideoId,
+        videoId: youtubeVideoIdRef.current,
         playerVars: {
           autoplay: 0,
           controls: 0,
@@ -376,7 +380,7 @@ export default function WatchPartyRoom({
     return () => {
       cancelled = true;
     };
-  }, [playbackMode, youtubeVideoId]);
+  }, [playbackMode]);
 
   // Auto-hide bottom player controls when playing & idle
   const revealControls = useCallback(() => {
@@ -485,6 +489,8 @@ export default function WatchPartyRoom({
   const applyRemoteSync = useCallback(
     (sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string }, serverNow?: number) => {
       if (sync.senderId && sync.senderId === clientIdRef.current) return;
+      // Do not overwrite recent local user actions (play/pause/seek/URL load) with stale poll snapshots
+      if (Date.now() - lastLocalActionAtRef.current < 4500) return;
 
       const nowRef = serverNow ?? Date.now();
       const elapsedSec = sync.isPlaying ? Math.max(0, (nowRef - sync.updatedAt) / 1000) * sync.rate : 0;
@@ -493,11 +499,21 @@ export default function WatchPartyRoom({
       if (sync.mode !== playbackMode) setPlaybackMode(sync.mode);
       if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
         setYoutubeVideoId(sync.youtubeVideoId);
-        ytPlayerRef.current?.loadVideoById(sync.youtubeVideoId);
+        if (ytPlayerRef.current) {
+          if (sync.isPlaying) ytPlayerRef.current.loadVideoById(sync.youtubeVideoId);
+          else if (ytPlayerRef.current.cueVideoById) ytPlayerRef.current.cueVideoById(sync.youtubeVideoId);
+        }
       }
 
-      const drift = Math.abs(currentTime - targetPos);
-      if (drift > 1.5) {
+      const livePos =
+        sync.mode === 'modeA' && ytPlayerRef.current
+          ? ytPlayerRef.current.getCurrentTime()
+          : sync.mode === 'modeB' && videoRef.current
+            ? videoRef.current.currentTime
+            : currentTime;
+
+      const drift = Math.abs((Number.isNaN(livePos) ? currentTime : livePos) - targetPos);
+      if (drift > 2.0) {
         setCurrentTime(targetPos);
         if (sync.mode === 'modeA' && ytPlayerRef.current) {
           ytPlayerRef.current.seekTo(targetPos, true);
@@ -534,6 +550,13 @@ export default function WatchPartyRoom({
     [playbackMode, youtubeVideoId, currentTime, playbackRate, isPlaying],
   );
 
+  const applyRemoteSyncRef = useRef(applyRemoteSync);
+  applyRemoteSyncRef.current = applyRemoteSync;
+  const broadcastSyncRef = useRef(broadcastSync);
+  broadcastSyncRef.current = broadcastSync;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+
   // Pull latest room sync state from server (used on mount, online reconnect, and 5s heartbeat)
   const pullAndCatchUpSync = useCallback(async () => {
     try {
@@ -544,12 +567,12 @@ export default function WatchPartyRoom({
       if (!res.ok) return;
       const data = await res.json();
       if (data?.sync) {
-        applyRemoteSync(data.sync, data.serverNow);
+        applyRemoteSyncRef.current(data.sync, data.serverNow);
       }
     } catch {}
-  }, [roomId, applyRemoteSync]);
+  }, [roomId]);
 
-  // Online / Offline detection + automatic catch-up on reconnect + periodic sync check
+  // Online / Offline detection + automatic catch-up on reconnect + periodic sync check (stable deps!)
   useEffect(() => {
     setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
     const onOnline = () => {
@@ -564,12 +587,12 @@ export default function WatchPartyRoom({
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
 
-    // Initial catch-up & 5s room sync heartbeat
+    // Initial catch-up once on mount & 5s room sync heartbeat
     pullAndCatchUpSync();
     const hb = setInterval(() => {
       if (navigator.onLine) {
-        if (userRole === 'host' && isPlaying) {
-          broadcastSync();
+        if (userRole === 'host' && isPlayingRef.current) {
+          broadcastSyncRef.current();
         } else {
           pullAndCatchUpSync();
         }
@@ -581,7 +604,7 @@ export default function WatchPartyRoom({
       window.removeEventListener('offline', onOffline);
       clearInterval(hb);
     };
-  }, [pullAndCatchUpSync, broadcastSync, userRole, isPlaying]);
+  }, [pullAndCatchUpSync, userRole]);
 
   // Connect to LiveKit Cloud for real Voice, Video & DataChannel Sync
   useEffect(() => {
@@ -739,33 +762,37 @@ export default function WatchPartyRoom({
 
   // Unified Playback Actions (YouTube + B2 Video) + Sync Broadcast
   const togglePlay = useCallback(() => {
+    lastLocalActionAtRef.current = Date.now();
     if (playbackMode === 'modeA' && ytPlayerRef.current) {
+      const livePos = ytPlayerRef.current.getCurrentTime() || currentTime;
       if (isPlaying) {
         ytPlayerRef.current.pauseVideo();
         setIsPlaying(false);
-        broadcastSync({ isPlaying: false });
+        broadcastSync({ isPlaying: false, position: livePos });
       } else {
         ytPlayerRef.current.playVideo();
         setIsPlaying(true);
-        broadcastSync({ isPlaying: true });
+        broadcastSync({ isPlaying: true, position: livePos });
       }
       return;
     }
 
     if (playbackMode === 'modeB' && videoRef.current) {
+      const livePos = videoRef.current.currentTime || currentTime;
       if (videoRef.current.paused) {
         videoRef.current.play().catch(() => {});
         setIsPlaying(true);
-        broadcastSync({ isPlaying: true });
+        broadcastSync({ isPlaying: true, position: livePos });
       } else {
         videoRef.current.pause();
         setIsPlaying(false);
-        broadcastSync({ isPlaying: false });
+        broadcastSync({ isPlaying: false, position: livePos });
       }
     }
-  }, [playbackMode, isPlaying, broadcastSync]);
+  }, [playbackMode, isPlaying, currentTime, broadcastSync]);
 
   const seekTo = useCallback((targetSecs: number) => {
+    lastLocalActionAtRef.current = Date.now();
     const clamped = Math.max(0, Math.min(duration || 120, targetSecs));
     setCurrentTime(clamped);
     if (playbackMode === 'modeA' && ytPlayerRef.current) {
@@ -1132,13 +1159,21 @@ export default function WatchPartyRoom({
     e.preventDefault();
     const match = youtubeUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
     if (match && match[1]) {
-      setYoutubeVideoId(match[1]);
+      const nextId = match[1];
+      lastLocalActionAtRef.current = Date.now();
+      setYoutubeVideoId(nextId);
       setPlaybackMode('modeA');
       setCurrentTime(0);
+      setIsPlaying(false);
       if (ytPlayerRef.current) {
-        ytPlayerRef.current.loadVideoById(match[1]);
+        if (ytPlayerRef.current.cueVideoById) {
+          ytPlayerRef.current.cueVideoById(nextId);
+        } else {
+          ytPlayerRef.current.loadVideoById(nextId);
+          ytPlayerRef.current.pauseVideo();
+        }
       }
-      setIsPlaying(true);
+      broadcastSync({ mode: 'modeA', ytId: nextId, position: 0, isPlaying: false });
     }
   };
 
@@ -1152,7 +1187,7 @@ export default function WatchPartyRoom({
   return (
     <div
       ref={stageWrapperRef}
-      className="w-screen h-screen overflow-hidden flex flex-col bg-[#0a0a0a] text-white selection:bg-[#e50914] selection:text-white"
+      className="w-screen h-dvh overflow-hidden flex flex-col bg-[#0a0a0a] text-white selection:bg-[#e50914] selection:text-white"
     >
       {/* ── HEADER BAR (Hidden in Theater Mode, restored with Esc) ── */}
       <AnimatePresence>
@@ -1278,7 +1313,7 @@ export default function WatchPartyRoom({
           onMouseLeave={() => {
             if (isPlaying && activeMenu === null) setControlsVisible(false);
           }}
-          className={`h-[44vh] sm:h-[50vh] lg:h-full lg:flex-1 bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
+          className={`w-full aspect-video max-h-[42dvh] sm:max-h-[48dvh] lg:aspect-auto lg:max-h-none lg:h-full lg:flex-1 bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
             isPlaying && !controlsVisible ? 'cursor-none' : ''
           }`}
         >

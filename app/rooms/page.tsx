@@ -1,5 +1,10 @@
-import { redirect } from 'next/navigation';
+import RoomsHub from '@/components/rooms/RoomsHub';
 
-export default function RoomsIndex() {
-  redirect('/rooms/party-alpha-01');
+export const metadata = {
+  title: 'Watch Rooms — Tansley',
+  description: 'Create public or private watch party rooms and join live rooms.',
+};
+
+export default function RoomsPage() {
+  return <RoomsHub />;
 }
