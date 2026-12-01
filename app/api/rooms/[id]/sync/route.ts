@@ -5,10 +5,12 @@ import { rooms } from '@/lib/db/schema';
 import { eq, or } from 'drizzle-orm';
 
 const SyncPayloadSchema = z.object({
-  mode: z.enum(['modeA', 'modeB', 'modeC']),
+  mode: z.enum(['modeA', 'modeB', 'modeC', 'modeD']),
   youtubeVideoId: z.string().max(32).optional(),
   b2VideoUrl: z.string().url().max(2048).optional(),
   b2VideoTitle: z.string().max(255).optional(),
+  externalUrl: z.string().max(2048).optional(),
+  externalEmbed: z.boolean().optional(),
   isPlaying: z.boolean(),
   position: z.number().min(0).max(86400),
   rate: z.number().min(0.25).max(4),
@@ -16,10 +18,12 @@ const SyncPayloadSchema = z.object({
 });
 
 export interface RoomSyncRecord {
-  mode: 'modeA' | 'modeB' | 'modeC';
+  mode: 'modeA' | 'modeB' | 'modeC' | 'modeD';
   youtubeVideoId?: string;
   b2VideoUrl?: string;
   b2VideoTitle?: string;
+  externalUrl?: string;
+  externalEmbed?: boolean;
   isPlaying: boolean;
   position: number;
   rate: number;

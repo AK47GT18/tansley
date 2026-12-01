@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { headers } from 'next/headers';
 import { connection } from 'next/server';
 import { auth } from '@/lib/auth';
+import { SignOutButton } from '@/components/auth/SignOutButton';
 import { db } from '@/lib/db';
 import { rooms, user } from '@/lib/db/schema';
 import { sql } from 'drizzle-orm';
@@ -101,6 +102,7 @@ async function HeaderAuthActions() {
         >
           My Rooms
         </Link>
+        <SignOutButton />
       </>
     );
   }

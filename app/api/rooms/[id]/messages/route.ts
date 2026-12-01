@@ -104,3 +104,44 @@ export async function POST(
 
   return NextResponse.json({ message: record });
 }
+
+export async function DELETE(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id: roomId } = await params;
+  const messageId = req.nextUrl.searchParams.get('messageId');
+  if (!messageId) {
+    return NextResponse.json({ error: 'Missing messageId' }, { status: 400 });
+  }
+
+  const existing = chatMemoryStore.get(roomId) ?? [];
+  const updated = existing.filter((m) => m.id !== messageId);
+  chatMemoryStore.set(roomId, updated);
+
+  try {
+    const [room] = await db
+      .select({ id: rooms.id, settings: rooms.settings })
+      .from(rooms)
+      .where(or(eq(rooms.id, roomId), eq(rooms.slug, roomId)))
+      .limit(1);
+
+    if (room) {
+      const settings = (room.settings ?? {}) as Record<string, unknown>;
+      const dbHistory = Array.isArray(settings.chatHistory) ? (settings.chatHistory as RoomChatMessage[]) : [];
+      const nextHistory = dbHistory.filter((m) => m.id !== messageId);
+      chatMemoryStore.set(roomId, nextHistory);
+      await db
+        .update(rooms)
+        .set({
+          settings: { ...settings, chatHistory: nextHistory },
+          updatedAt: new Date(),
+        })
+        .where(eq(rooms.id, room.id));
+    }
+  } catch {
+    // In-memory store still updated
+  }
+
+  return NextResponse.json({ ok: true, deletedId: messageId });
+}

@@ -16,6 +16,7 @@ import {
   IoTrash,
 } from 'react-icons/io5';
 import { useSession } from '@/lib/auth/client';
+import { SignOutButton } from '@/components/auth/SignOutButton';
 
 interface RoomRecord {
   id: string;
@@ -128,9 +129,12 @@ export default function RoomsHub() {
 
         <div className="flex items-center gap-2.5">
           {!sessionLoading && session?.user ? (
-            <span className="px-3 py-1.5 rounded-full bg-[#161616] border border-white/25 text-xs font-bold text-white truncate max-w-[160px]">
-              {session.user.name || session.user.email}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="px-3 py-1.5 rounded-full bg-[#161616] border border-white/25 text-xs font-bold text-white truncate max-w-[140px]">
+                {session.user.name || session.user.email}
+              </span>
+              <SignOutButton className="px-3 py-1.5 rounded-xl border border-white/25 bg-[#161616] hover:bg-white hover:text-black text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50" />
+            </div>
           ) : (
             <>
               <Link

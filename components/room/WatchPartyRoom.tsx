@@ -35,6 +35,7 @@ import {
   IoShareSocial,
   IoPhoneLandscapeOutline,
   IoPhonePortraitOutline,
+  IoGlobeOutline,
 } from 'react-icons/io5';
 import {
   FaWhatsapp,
@@ -218,13 +219,37 @@ function CrewVideoTile({ track }: { track: RemoteTrack | LocalTrack }) {
   return <video ref={ref} autoPlay playsInline muted className="w-full h-28 object-cover rounded-lg bg-black border border-black" />;
 }
 
+function RemoteScreenView({ track }: { track: RemoteTrack }) {
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    track.attach(el);
+    return () => {
+      track.detach(el);
+    };
+  }, [track]);
+  return (
+    <video
+      ref={ref}
+      autoPlay
+      playsInline
+      className="absolute inset-0 w-full h-full object-cover"
+    />
+  );
+}
+
+function isDirectStreamUrl(url: string): boolean {
+  return /\.(mp4|webm|mov|mkv|ogg|m4v)(\?.*)?$/i.test(url) || url.includes('/media/');
+}
+
 export default function WatchPartyRoom({
   roomId,
   initialRoomName = 'Friday Night Popcorn Party',
   userRole = 'host',
 }: WatchPartyRoomProps) {
   // Playback & Mode States
-  const [playbackMode, setPlaybackMode] = useState<'modeA' | 'modeB' | 'modeC'>('modeA');
+  const [playbackMode, setPlaybackMode] = useState<'modeA' | 'modeB' | 'modeC' | 'modeD'>('modeA');
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(120);
@@ -262,6 +287,7 @@ export default function WatchPartyRoom({
   const [theaterHintVisible, setTheaterHintVisible] = useState(false);
   const theaterHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isHoveringControlsRef = useRef(false);
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
   const [episodes, setEpisodes] = useState<EpisodeItem[]>([]);
   const [seriesTitle, setSeriesTitle] = useState('Watch Queue');
   const [currentEpisodeId, setCurrentEpisodeId] = useState<string | null>(null);
@@ -271,9 +297,16 @@ export default function WatchPartyRoom({
   const screenStreamRef = useRef<MediaStream | null>(null);
   const [screenSharing, setScreenSharing] = useState(false);
   const [screenError, setScreenError] = useState<string | null>(null);
+  const [remoteScreenTrack, setRemoteScreenTrack] = useState<RemoteTrack | null>(null);
+
+  // External Web / URL Stream (Mode D)
+  const [externalUrlInput, setExternalUrlInput] = useState('');
+  const [externalStreamUrl, setExternalStreamUrl] = useState('');
+  const [externalIsEmbed, setExternalIsEmbed] = useState(true);
 
   // Layout / Panels / Auto-Hide Controls / Fullscreen / Mobile Landscape
   const stageWrapperRef = useRef<HTMLDivElement>(null);
+  const stageCanvasRef = useRef<HTMLDivElement>(null);
   const inactivityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [theaterMode, setTheaterMode] = useState(false);
   const [mobileLandscape, setMobileLandscape] = useState(false);
@@ -502,6 +535,21 @@ export default function WatchPartyRoom({
     };
   }, [activeMenu]);
 
+  // Dismiss all popups/menus when video starts playing or entering fullscreen
+  useEffect(() => {
+    if (isPlaying || isFullscreen) {
+      setActiveMenu(null);
+      setShareModalOpen(false);
+      setSyncNotice(null);
+      if (!isHoveringControlsRef.current) {
+        if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+        inactivityTimerRef.current = setTimeout(() => {
+          if (!isHoveringControlsRef.current) setControlsVisible(false);
+        }, 1200);
+      }
+    }
+  }, [isPlaying, isFullscreen]);
+
   // Show video title on modeB, fade out after 5s regardless of play state
   useEffect(() => {
     if (playbackMode !== 'modeB') return;
@@ -566,7 +614,15 @@ export default function WatchPartyRoom({
 
   // Broadcast playback state over LiveKit DataChannel + Neon/Server Sync API
   const broadcastSync = useCallback(
-    (overrides?: { isPlaying?: boolean; position?: number; rate?: number; mode?: 'modeA' | 'modeB' | 'modeC'; ytId?: string }) => {
+    (overrides?: {
+      isPlaying?: boolean;
+      position?: number;
+      rate?: number;
+      mode?: 'modeA' | 'modeB' | 'modeC' | 'modeD';
+      ytId?: string;
+      externalUrl?: string;
+      externalEmbed?: boolean;
+    }) => {
       const payload = {
         type: 'SYNC_STATE',
         senderId: clientIdRef.current,
@@ -574,6 +630,8 @@ export default function WatchPartyRoom({
         youtubeVideoId: overrides?.ytId ?? youtubeVideoId,
         b2VideoUrl,
         b2VideoTitle,
+        externalUrl: overrides?.externalUrl ?? externalStreamUrl,
+        externalEmbed: overrides?.externalEmbed ?? externalIsEmbed,
         isPlaying: overrides?.isPlaying ?? isPlaying,
         position: overrides?.position ?? currentTime,
         rate: overrides?.rate ?? playbackRate,
@@ -597,6 +655,8 @@ export default function WatchPartyRoom({
           youtubeVideoId: payload.youtubeVideoId,
           b2VideoUrl: payload.b2VideoUrl,
           b2VideoTitle: payload.b2VideoTitle,
+          externalUrl: payload.externalUrl,
+          externalEmbed: payload.externalEmbed,
           isPlaying: payload.isPlaying,
           position: payload.position,
           rate: payload.rate,
@@ -604,13 +664,24 @@ export default function WatchPartyRoom({
         }),
       }).catch(() => {});
     },
-    [playbackMode, youtubeVideoId, b2VideoUrl, b2VideoTitle, isPlaying, currentTime, playbackRate, roomId],
+    [playbackMode, youtubeVideoId, b2VideoUrl, b2VideoTitle, externalStreamUrl, externalIsEmbed, isPlaying, currentTime, playbackRate, roomId],
   );
 
   // Apply remote/server sync state if local player drifted > 2.5s or play/pause/source differs
   const applyRemoteSync = useCallback(
     (
-      sync: { mode: 'modeA' | 'modeB' | 'modeC'; youtubeVideoId?: string; b2VideoUrl?: string; isPlaying: boolean; position: number; rate: number; updatedAt: number; senderId?: string },
+      sync: {
+        mode: 'modeA' | 'modeB' | 'modeC' | 'modeD';
+        youtubeVideoId?: string;
+        b2VideoUrl?: string;
+        externalUrl?: string;
+        externalEmbed?: boolean;
+        isPlaying: boolean;
+        position: number;
+        rate: number;
+        updatedAt: number;
+        senderId?: string;
+      },
       serverNow?: number,
       allowHostRestore = false,
     ) => {
@@ -629,6 +700,16 @@ export default function WatchPartyRoom({
       // Sync B2 video URL to guests — this is the key step that lets guests see the host's uploaded video
       if (sync.mode === 'modeB' && sync.b2VideoUrl && sync.b2VideoUrl !== b2VideoUrl) {
         setB2VideoUrl(sync.b2VideoUrl);
+      }
+      // Sync external Web / URL stream to guests
+      if (sync.mode === 'modeD' && sync.externalUrl) {
+        if (sync.externalUrl !== externalStreamUrl) {
+          setExternalStreamUrl(sync.externalUrl);
+          setExternalUrlInput(sync.externalUrl);
+        }
+        if (typeof sync.externalEmbed === 'boolean' && sync.externalEmbed !== externalIsEmbed) {
+          setExternalIsEmbed(sync.externalEmbed);
+        }
       }
       if (sync.youtubeVideoId && sync.youtubeVideoId !== youtubeVideoId) {
         setYoutubeVideoId(sync.youtubeVideoId);
@@ -798,7 +879,7 @@ export default function WatchPartyRoom({
         }, 2000);
       }
     },
-    [playbackMode, youtubeVideoId, b2VideoUrl, currentTime, playbackRate, isPlaying],
+    [playbackMode, youtubeVideoId, b2VideoUrl, externalStreamUrl, externalIsEmbed, currentTime, playbackRate, isPlaying],
   );
 
   const applyRemoteSyncRef = useRef(applyRemoteSync);
@@ -833,12 +914,26 @@ export default function WatchPartyRoom({
         const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/messages`, { cache: 'no-store' });
         if (!res.ok || !active) return;
         const data = await res.json();
-        if (Array.isArray(data?.messages) && data.messages.length > 0) {
+        if (Array.isArray(data?.messages)) {
           setMessages((prev) => {
-            const existingIds = new Set(prev.map((m) => m.id));
-            const incoming = data.messages.filter((m: { id: string }) => !existingIds.has(m.id));
-            if (incoming.length === 0) return prev;
-            return [...prev, ...incoming];
+            const serverMsgs = (data.messages as Array<{ id: string; sender: string; text: string; time: string; isHost?: boolean }>)
+              .filter((m) => !deletedMessageIdsRef.current.has(m.id));
+            const serverIds = new Set(serverMsgs.map((m) => m.id));
+            // Keep any brand-new optimistic message not yet returned by server
+            const now = Date.now();
+            const optimistic = prev.filter((m) => {
+              if (serverIds.has(m.id) || deletedMessageIdsRef.current.has(m.id)) return false;
+              const ts = Number(m.id.split('-')[0]);
+              return !Number.isNaN(ts) && now - ts < 5000;
+            });
+            const merged = [...serverMsgs, ...optimistic];
+            if (
+              merged.length === prev.length &&
+              merged.every((m, i) => prev[i]?.id === m.id)
+            ) {
+              return prev;
+            }
+            return merged;
           });
         }
       } catch {}
@@ -910,8 +1005,13 @@ export default function WatchPartyRoom({
           videoTrack: localCamPub?.track,
         },
       ];
+      let foundRemoteScreen: RemoteTrack | null = null;
       room.remoteParticipants.forEach((p: RemoteParticipant) => {
         const camPub = Array.from(p.videoTrackPublications.values()).find((pub) => pub.source === Track.Source.Camera);
+        const screenPub = Array.from(p.videoTrackPublications.values()).find((pub) => pub.source === Track.Source.ScreenShare);
+        if (screenPub?.track && !foundRemoteScreen) {
+          foundRemoteScreen = screenPub.track;
+        }
         list.push({
           identity: p.identity,
           name: p.name || p.identity,
@@ -921,6 +1021,7 @@ export default function WatchPartyRoom({
           videoTrack: camPub?.track,
         });
       });
+      setRemoteScreenTrack(foundRemoteScreen);
       setCrewMembers(list);
     };
 
@@ -974,6 +1075,8 @@ export default function WatchPartyRoom({
                 mode: msg.mode,
                 youtubeVideoId: msg.youtubeVideoId,
                 b2VideoUrl: msg.b2VideoUrl,
+                externalUrl: msg.externalUrl,
+                externalEmbed: msg.externalEmbed,
                 isPlaying: msg.isPlaying,
                 position: msg.position,
                 rate: msg.rate,
@@ -983,6 +1086,7 @@ export default function WatchPartyRoom({
               Date.now(),
             );
           } else if (msg?.type === 'CHAT_MESSAGE' && msg.id && msg.text) {
+            if (deletedMessageIdsRef.current.has(msg.id)) return;
             setMessages((prev) => {
               if (prev.some((m) => m.id === msg.id)) return prev;
               return [
@@ -996,6 +1100,9 @@ export default function WatchPartyRoom({
                 },
               ];
             });
+          } else if (msg?.type === 'DELETE_MESSAGE' && msg.messageId) {
+            deletedMessageIdsRef.current.add(msg.messageId);
+            setMessages((prev) => prev.filter((m) => m.id !== msg.messageId));
           } else if (msg?.type === 'REACTION' && msg.reactionId) {
             const match = REACTION_LIST.find((r) => r.id === msg.reactionId);
             if (match) {
@@ -1645,6 +1752,28 @@ export default function WatchPartyRoom({
     setInputMessage('');
   };
 
+  const handleDeleteMessage = useCallback(
+    (messageId: string) => {
+      if (userRole !== 'host') return;
+      deletedMessageIdsRef.current.add(messageId);
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+
+      if (lkRoomRef.current && lkRoomRef.current.state === 'connected') {
+        try {
+          const encoded = new TextEncoder().encode(
+            JSON.stringify({ type: 'DELETE_MESSAGE', messageId }),
+          );
+          lkRoomRef.current.localParticipant.publishData(encoded, { reliable: true }).catch(() => {});
+        } catch {}
+      }
+
+      fetch(`/api/rooms/${encodeURIComponent(roomId)}/messages?messageId=${encodeURIComponent(messageId)}`, {
+        method: 'DELETE',
+      }).catch(() => {});
+    },
+    [userRole, roomId],
+  );
+
   const handleApplyYoutubeUrl = (e: React.FormEvent) => {
     e.preventDefault();
     const match = youtubeUrl.match(/(?:youtu\.be\/|youtube\.com\/(?:embed\/|v\/|watch\?v=|watch\?.+&v=))([\w-]{11})/);
@@ -1667,6 +1796,34 @@ export default function WatchPartyRoom({
       }
       broadcastSync({ mode: 'modeA', ytId: nextId, position: 0, isPlaying: false });
     }
+  };
+
+  const handleApplyExternalUrl = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = externalUrlInput.trim();
+    if (!raw) return;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw}`);
+    } catch {
+      return;
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') return;
+    const normalized = parsedUrl.toString();
+    const embedMode = !isDirectStreamUrl(normalized);
+    isUserInitiatedActionRef.current = true;
+    lastLocalActionAtRef.current = Date.now();
+    setExternalUrlInput(normalized);
+    setExternalStreamUrl(normalized);
+    setExternalIsEmbed(embedMode);
+    setPlaybackMode('modeD');
+    broadcastSync({
+      mode: 'modeD',
+      externalUrl: normalized,
+      externalEmbed: embedMode,
+      position: 0,
+      isPlaying: !embedMode,
+    });
   };
 
   const formatTime = (secs: number) => {
@@ -1801,9 +1958,11 @@ export default function WatchPartyRoom({
         {/* ── LEFT: VIDEO STAGE ── */}
         <section
           onMouseMove={revealControls}
+          onPointerMove={revealControls}
+          onWheel={revealControls}
           onTouchStart={revealControls}
           onMouseLeave={() => {
-            if (activeMenu === null) setControlsVisible(false);
+            if (activeMenu === null && !isHoveringControlsRef.current) setControlsVisible(false);
           }}
           className={`bg-cinema-stage flex flex-col overflow-hidden shrink-0 relative ${
             isMobileLandscapeActive
@@ -1835,9 +1994,28 @@ export default function WatchPartyRoom({
             </div>
           )}
 
-          {/* Mode Switcher Bar (Hidden in Fullscreen and Mobile Landscape; restricted to Host) */}
-          {!isFullscreen && !isMobileLandscapeActive && (
-            <div className="px-3 sm:px-5 py-2 bg-[#0a0a0a] border-b border-white/15 flex items-center justify-between gap-2 shrink-0">
+          {/* Auto-Hiding Mode Switcher Bar (Appears on cursor/trackpad activity; hides when playing/fullscreen) */}
+          {!isMobileLandscapeActive && (
+            <motion.div
+              initial={false}
+              animate={{
+                opacity: controlsVisible ? 1 : 0,
+                y: controlsVisible ? 0 : -48,
+              }}
+              transition={{ duration: 0.22, ease: 'easeInOut' }}
+              onMouseEnter={() => {
+                isHoveringControlsRef.current = true;
+                setControlsVisible(true);
+                if (inactivityTimerRef.current) clearTimeout(inactivityTimerRef.current);
+              }}
+              onMouseLeave={() => {
+                isHoveringControlsRef.current = false;
+                revealControls();
+              }}
+              className={`absolute top-0 left-0 right-0 z-30 px-3 sm:px-5 py-2 bg-gradient-to-b from-black/90 via-black/70 to-transparent flex items-center justify-between gap-2 ${
+                controlsVisible ? 'pointer-events-auto' : 'pointer-events-none'
+              }`}
+            >
               {userRole === 'host' ? (
                 <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto">
                   <button
@@ -1862,6 +2040,16 @@ export default function WatchPartyRoom({
                   </button>
                   <button
                     type="button"
+                    onClick={() => setPlaybackMode('modeD')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+                      playbackMode === 'modeD' ? 'bg-[#e50914] text-white' : 'bg-white text-black hover:bg-zinc-200'
+                    }`}
+                  >
+                    <IoGlobeOutline size={13} />
+                    <span>Web / URL</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setPlaybackMode('modeC');
                       if (!screenSharing) startScreenShare();
@@ -1880,7 +2068,13 @@ export default function WatchPartyRoom({
                   <span>
                     Broadcasting:{' '}
                     <span className="text-white">
-                      {playbackMode === 'modeA' ? 'YouTube' : playbackMode === 'modeB' ? 'Hosted B2' : 'Live Screen'}
+                      {playbackMode === 'modeA'
+                        ? 'YouTube'
+                        : playbackMode === 'modeB'
+                          ? 'Hosted B2'
+                          : playbackMode === 'modeD'
+                            ? 'Web / URL'
+                            : 'Live Screen'}
                     </span>
                   </span>
                 </div>
@@ -1908,14 +2102,25 @@ export default function WatchPartyRoom({
                   {userRole === 'host' ? 'Host Controls' : 'Viewer (Synced)'}
                 </span>
               )}
-            </div>
+            </motion.div>
           )}
 
           {/* Video Canvas */}
-          <div className="flex-1 min-h-0 bg-[#0a0a0a] relative flex items-center justify-center overflow-hidden">
-            {/* Floating Live Webcams (Visible on Stage when any member turns on Cam) */}
+          <div
+            ref={stageCanvasRef}
+            className="flex-1 min-h-0 bg-[#0a0a0a] relative flex items-center justify-center overflow-hidden"
+          >
+            {/* Floating Draggable Live Webcams (Visible on Stage when any member turns on Cam) */}
             {crewMembers.some((p) => p.camOn && p.videoTrack) && (
-              <div className="absolute top-3 left-3 z-30 flex items-center gap-2 overflow-x-auto max-w-[85vw] p-1.5 bg-black/75 backdrop-blur-md rounded-2xl border border-white/25 shadow-2xl">
+              <motion.div
+                drag
+                dragConstraints={stageCanvasRef}
+                dragMomentum={false}
+                dragElastic={0.05}
+                whileDrag={{ scale: 1.03 }}
+                className="absolute top-12 left-3 z-40 flex items-center gap-2 overflow-x-auto max-w-[85vw] p-1.5 bg-black/80 backdrop-blur-md rounded-2xl border border-white/30 shadow-2xl cursor-grab active:cursor-grabbing"
+                title="Drag to move video call cams"
+              >
                 {crewMembers
                   .filter((p) => p.camOn && p.videoTrack)
                   .map((p) => (
@@ -1930,7 +2135,7 @@ export default function WatchPartyRoom({
                       </div>
                     </div>
                   ))}
-              </div>
+              </motion.div>
             )}
             {playbackMode === 'modeA' && (
               youtubeVideoId ? (
@@ -2045,7 +2250,7 @@ export default function WatchPartyRoom({
             )}
 
             {playbackMode === 'modeC' && (
-              <div className="w-full h-full flex flex-col items-center justify-center bg-cinema-stage relative">
+              <div className="w-full h-full flex flex-col items-center justify-center bg-cinema-stage relative overflow-hidden">
                 {screenSharing ? (
                   <>
                     <video
@@ -2053,22 +2258,36 @@ export default function WatchPartyRoom({
                       autoPlay
                       playsInline
                       muted
-                      className={`w-full h-full ${zoomed ? 'object-cover' : 'object-contain'}`}
+                      className="absolute inset-0 w-full h-full object-cover"
                     />
-                    <div className="absolute top-3 left-3 flex items-center gap-2">
-                      <span className="px-3 py-1 rounded-full bg-[#e50914] text-white text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5">
-                        <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
-                        Live Screen
-                      </span>
-                      <button
-                        type="button"
-                        onClick={stopScreenShare}
-                        className="px-3 py-1 rounded-full bg-black text-white border border-white text-xs font-bold flex items-center gap-1.5 hover:bg-white hover:text-black cursor-pointer"
-                      >
-                        <IoStopCircle size={14} />
-                        <span>Stop</span>
-                      </button>
-                    </div>
+                    {controlsVisible && (
+                      <div className="absolute top-14 left-3 z-20 flex items-center gap-2">
+                        <span className="px-3 py-1 rounded-full bg-[#e50914] text-white text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                          Live Screen
+                        </span>
+                        <button
+                          type="button"
+                          onClick={stopScreenShare}
+                          className="px-3 py-1 rounded-full bg-black text-white border border-white text-xs font-bold flex items-center gap-1.5 hover:bg-white hover:text-black cursor-pointer"
+                        >
+                          <IoStopCircle size={14} />
+                          <span>Stop</span>
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : remoteScreenTrack ? (
+                  <>
+                    <RemoteScreenView track={remoteScreenTrack} />
+                    {controlsVisible && (
+                      <div className="absolute top-14 left-3 z-20 flex items-center gap-2">
+                        <span className="px-3 py-1 rounded-full bg-[#e50914] text-white text-xs font-extrabold uppercase tracking-wider flex items-center gap-1.5">
+                          <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                          Host Live Screen
+                        </span>
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="p-6 text-center flex flex-col items-center">
@@ -2091,6 +2310,101 @@ export default function WatchPartyRoom({
                       <IoRadio size={16} />
                       <span>Start Screen Broadcast</span>
                     </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {playbackMode === 'modeD' && (
+              <div className="w-full h-full relative flex items-center justify-center bg-black overflow-hidden">
+                {externalStreamUrl ? (
+                  <>
+                    {externalIsEmbed ? (
+                      <iframe
+                        src={externalStreamUrl}
+                        title="External Series Stream"
+                        className="w-full h-full border-0"
+                        allow="autoplay; fullscreen; picture-in-picture; encrypted-media"
+                        allowFullScreen
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <video
+                        ref={videoRef}
+                        src={externalStreamUrl}
+                        className="w-full h-full object-cover"
+                        controls={false}
+                        muted={isMuted}
+                        playsInline
+                        onPlay={() => setIsPlaying(true)}
+                        onPause={() => setIsPlaying(false)}
+                        onTimeUpdate={() => {
+                          if (videoRef.current) setCurrentTime(videoRef.current.currentTime);
+                        }}
+                        onLoadedMetadata={() => {
+                          if (videoRef.current) setDuration(videoRef.current.duration);
+                        }}
+                      />
+                    )}
+                    {userRole === 'host' && controlsVisible && (
+                      <div className="absolute top-14 left-3 z-20 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextEmbed = !externalIsEmbed;
+                            setExternalIsEmbed(nextEmbed);
+                            broadcastSync({ mode: 'modeD', externalUrl: externalStreamUrl, externalEmbed: nextEmbed });
+                          }}
+                          className="px-3 py-1 rounded-full bg-black/85 text-white border border-white/30 text-[11px] font-bold hover:bg-white hover:text-black cursor-pointer"
+                        >
+                          {externalIsEmbed ? 'Mode: Web Embed (Switch to Video)' : 'Mode: Direct Video (Switch to Embed)'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setExternalStreamUrl('');
+                            broadcastSync({ mode: 'modeD', externalUrl: '' });
+                          }}
+                          className="px-3 py-1 rounded-full bg-[#e50914] text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Change URL
+                        </button>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="p-4 sm:p-6 text-center flex flex-col items-center justify-center max-w-md w-full">
+                    <div className="h-12 w-12 rounded-2xl bg-[#e50914] text-white flex items-center justify-center mb-3 border-2 border-white">
+                      <IoGlobeOutline size={22} />
+                    </div>
+                    <h3 className="font-display text-lg sm:text-2xl font-bold text-white">
+                      Paste Series or Video URL
+                    </h3>
+                    <p className="text-xs text-white/65 mt-1 mb-3">
+                      Paste a streaming page, embed URL, or direct .mp4/.webm link to watch together.
+                    </p>
+                    {userRole === 'host' ? (
+                      <form onSubmit={handleApplyExternalUrl} className="w-full flex gap-2">
+                        <input
+                          type="url"
+                          value={externalUrlInput}
+                          onChange={(e) => setExternalUrlInput(e.target.value)}
+                          placeholder="https://example.com/watch/episode-1"
+                          className="flex-1 px-3 py-2 rounded-xl bg-[#161616] border border-white/25 text-base sm:text-xs font-semibold text-white placeholder:text-white/40 focus:outline-none focus:border-[#e50914]"
+                        />
+                        <button
+                          type="submit"
+                          className="px-4 py-2 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer shrink-0"
+                        >
+                          Load
+                        </button>
+                      </form>
+                    ) : (
+                      <p className="text-xs font-bold text-white/50">Waiting for host to load a stream URL...</p>
+                    )}
+                    <p className="text-[11px] text-white/40 mt-3">
+                      Tip: If a site blocks embedding, use its player embed link or Live Screen share.
+                    </p>
                   </div>
                 )}
               </div>
@@ -2698,20 +3012,34 @@ export default function WatchPartyRoom({
                     ) : (
                       messages.map((m) => {
                         const palette = getChatPalette(m.sender, m.isHost);
+                        const canDelete = userRole === 'host';
                         return (
-                          <div key={m.id} className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${palette.pill}`}>
-                                {m.sender}
-                              </span>
-                              {m.isHost && (
-                                <span className="px-1.5 py-0.5 rounded bg-black text-white text-[10px] font-bold">
-                                  HOST
+                          <div
+                            key={m.id}
+                            onClick={() => canDelete && handleDeleteMessage(m.id)}
+                            title={canDelete ? 'Click to delete message' : undefined}
+                            className={`space-y-1 group ${canDelete ? 'cursor-pointer' : ''}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <span className={`px-2 py-0.5 rounded-full text-[11px] font-extrabold ${palette.pill}`}>
+                                  {m.sender}
+                                </span>
+                                {m.isHost && (
+                                  <span className="px-1.5 py-0.5 rounded bg-black text-white text-[10px] font-bold">
+                                    HOST
+                                  </span>
+                                )}
+                                <span className="text-[11px] text-zinc-500 font-medium">{m.time}</span>
+                              </div>
+                              {canDelete && (
+                                <span className="opacity-0 group-hover:opacity-100 text-[#e50914] text-[10px] font-extrabold flex items-center gap-1 transition-opacity">
+                                  <IoTrash size={11} />
+                                  Delete
                                 </span>
                               )}
-                              <span className="text-[11px] text-zinc-500 font-medium">{m.time}</span>
                             </div>
-                            <p className={`text-sm text-black ${palette.bg} p-2.5 rounded-xl border-2 ${palette.border} ${palette.shadow} leading-snug font-medium`}>
+                            <p className={`text-sm text-black ${palette.bg} p-2.5 rounded-xl border-2 ${palette.border} ${palette.shadow} leading-snug font-medium ${canDelete ? 'group-hover:border-[#e50914] transition-colors' : ''}`}>
                               {m.text}
                             </p>
                           </div>
@@ -3018,6 +3346,27 @@ export default function WatchPartyRoom({
                       className="w-full py-2.5 rounded-xl bg-black hover:bg-zinc-900 text-white text-xs font-bold transition-colors cursor-pointer"
                     >
                       Load YouTube Video
+                    </button>
+                  </form>
+
+                  {/* Mode D: External Web / Series URL */}
+                  <form onSubmit={handleApplyExternalUrl} className="space-y-2 pt-3 border-t-2 border-black/10">
+                    <label className="text-xs font-extrabold text-black uppercase tracking-wider flex items-center gap-1.5">
+                      <IoGlobeOutline className="text-[#e50914]" />
+                      <span>Web / Series Stream URL</span>
+                    </label>
+                    <input
+                      type="url"
+                      value={externalUrlInput}
+                      onChange={(e) => setExternalUrlInput(e.target.value)}
+                      placeholder="https://site.com/series/ep-1 or .mp4 link"
+                      className="w-full px-3 py-2.5 rounded-xl bg-white border-2 border-black text-xs font-semibold text-black focus:outline-none focus:border-[#e50914]"
+                    />
+                    <button
+                      type="submit"
+                      className="w-full py-2.5 rounded-xl bg-[#e50914] hover:bg-red-700 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      Load Web / Series URL
                     </button>
                   </form>
 
